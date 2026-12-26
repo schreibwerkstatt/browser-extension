@@ -26,13 +26,12 @@ const noop = async () => undefined;
 const noopMap = { get: () => undefined, delete: () => undefined, set: () => undefined };
 const ctx = {
   api: {},
-  queue: {},
+  queue: { retryAll: async () => 0 },
   store: {},
   refreshBadge: noop,
   processQueue: noop,
   scheduleNextWake: noop,
   resolveCapabilities: noop,
-  markCapabilityMissing: () => undefined,
   checkSourceDuplicate: noop,
   checkResearchDuplicate: noop,
   fetchBooks: noop,

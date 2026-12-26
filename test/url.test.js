@@ -40,15 +40,26 @@ describe('normalizeUrl', () => {
     );
   });
 
-  it('behaelt inhaltstragende Parameter und sortiert sie', () => {
-    assert.equal(normalizeUrl('https://example.org/a?z=1&a=2'), 'https://example.org/a?a=2&z=1');
+  it('behaelt inhaltstragende Parameter unveraendert — Reihenfolge und Schreibweise', () => {
+    for (const url of [
+      'https://example.org/a?z=1&a=2',
+      'https://example.org/a?sig=a%20b%2Fc&flag',
+      'https://example.org/a?q=x+y',
+    ]) {
+      assert.equal(normalizeUrl(url), url);
+    }
+    assert.equal(
+      normalizeUrl('https://example.org/a?sig=a%20b&utm_source=x&flag'),
+      'https://example.org/a?sig=a%20b&flag',
+    );
   });
 
   it('entfernt einen leer gewordenen Query-String ganz', () => {
     assert.equal(normalizeUrl('https://example.org/a?utm_source=x'), 'https://example.org/a');
   });
 
-  it('wirft das Fragment weg, ausser bei #!-Routen', () => {
+  it('wirft das Fragment weg, ausser bei Routen von Webanwendungen', () => {
+    assert.equal(normalizeUrl('https://example.org/a#/detail/7'), 'https://example.org/a#/detail/7');
     assert.equal(normalizeUrl('https://example.org/a#abschnitt-3'), 'https://example.org/a');
     assert.equal(normalizeUrl('https://example.org/a#!/detail/7'), 'https://example.org/a#!/detail/7');
   });

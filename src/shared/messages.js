@@ -36,6 +36,8 @@ export const MSG = Object.freeze({
   SET_CAPABILITY_MODE: 'set-capability-mode',
   /** Zugangsdaten speichern. */
   SAVE_CREDENTIALS: 'save-credentials',
+  /** Gespeichertes Token loeschen. */
+  CLEAR_TOKEN: 'clear-token',
   /** Einstellungen speichern. */
   SAVE_SETTINGS: 'save-settings',
   /** Standardbuch setzen. */

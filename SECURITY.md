@@ -22,9 +22,11 @@ Wenn du magst, nenne ich dich im Fix-Commit und im Advisory.
 
 ## Unterstützte Versionen
 
-Gefixt wird nur auf `main`. Die Erweiterung wird nicht über den Chrome Web Store
-verteilt, sondern lokal gebaut und als entpackte Erweiterung geladen — ein Update
-heißt also: `git pull`, `npm run build`, in `chrome://extensions` neu laden.
+Gefixt wird nur die neueste Version auf `main`. Über den
+[Chrome Web Store](https://chromewebstore.google.com/detail/kbekgjommnbkibdpdpdiaokcpnpiopdo)
+installiert, kommt ein Fix mit dem nächsten Store-Update automatisch. Wer die
+Erweiterung selbst baut und entpackt lädt, aktualisiert mit `git pull`,
+`npm run build` und Neuladen in `chrome://extensions`.
 
 ## Was in den Geltungsbereich fällt
 
@@ -42,7 +44,10 @@ Der Code in diesem Repository. Besonders interessant:
 
 ## Was nicht in den Geltungsbereich fällt
 
-- **Der Schreibwerkstatt-Server.** Eigenes Projekt, eigener Meldeweg.
+- **Der Schreibwerkstatt-Server.** Eigenes Repository:
+  [schreibwerkstatt](https://github.com/schreibwerkstatt/schreibwerkstatt/blob/main/SECURITY.md).
+  Unsicher, wohin eine Lücke gehört? Melde sie hier oder dort — sie wird
+  weitergereicht.
 - **Fremde Webseiten**, auf denen die Erweiterung eingesetzt wird.
 - **Abhängigkeiten** (`@mozilla/readability`, `esbuild`, `jsdom`). Melde diese
   bitte den jeweiligen Projekten. Wenn eine Lücke dort *hier* konkret ausnutzbar

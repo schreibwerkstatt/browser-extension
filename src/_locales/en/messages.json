@@ -173,6 +173,9 @@
   "err_invalid_isbn": {
     "message": "This ISBN cannot be read."
   },
+  "err_container_title_url": {
+    "message": "The work title is only a web address. The name of the site or work belongs there, the address in the URL field."
+  },
   "err_lookup_not_found": {
     "message": "The registry does not know this identifier. The fields stay as they are."
   },
@@ -202,6 +205,9 @@
   },
   "err_client_server_changed": {
     "message": "This entry was captured for a different server and will not be sent to the current one. Discard it or switch back to the old server."
+  },
+  "err_client_unexpected_response": {
+    "message": "The reply did not come from Schreibwerkstatt – probably a login page or a proxy in front of it. Nothing counts as saved."
   },
   "err_client_token_required": {
     "message": "For a new server, please also enter a new device token — the current one belongs to the old server."
@@ -292,6 +298,15 @@
   },
   "validation_year_invalid": {
     "message": "Please enter a four-digit year."
+  },
+  "validation_isbn_invalid": {
+    "message": "This ISBN is not valid: its length or check digit is wrong. Please correct it or clear the field."
+  },
+  "validation_doi_invalid": {
+    "message": "This DOI is not valid: it starts with 10. and contains a slash, e.g. 10.1234/abc. Please correct it or clear the field."
+  },
+  "validation_container_title_url": {
+    "message": "The work title is only a web address. Please enter the name or clear the field."
   },
   "validation_image_too_large": {
     "message": "The image may be at most $1 MB, it is $2 MB."
@@ -458,6 +473,9 @@
   "popup_authors_placeholder": {
     "message": "Family, Given; Family, Given"
   },
+  "popup_editors": {
+    "message": "Editors"
+  },
   "popup_author_literal": {
     "message": "$1 (not split)"
   },
@@ -535,6 +553,9 @@
   },
   "popup_duplicate_scope_missing": {
     "message": "Duplicate check unavailable: the device token lacks read permission (DEVICE_SCOPE_FORBIDDEN)."
+  },
+  "popup_duplicate_failed": {
+    "message": "Duplicate check incomplete: $1"
   },
   "popup_submit": {
     "message": "Send"
@@ -629,17 +650,26 @@
   "options_token_format": {
     "message": "A token starting with swd_ is expected."
   },
+  "options_clear_token_confirm": {
+    "message": "Delete the stored token? Waiting entries are kept and sent once a new token is entered."
+  },
   "options_show_token": {
     "message": "Show"
   },
   "options_hide_token": {
     "message": "Hide"
   },
+  "options_clear_token": {
+    "message": "Delete token"
+  },
   "options_save": {
     "message": "Save"
   },
   "options_saved": {
     "message": "Saved"
+  },
+  "options_token_cleared": {
+    "message": "Token deleted."
   },
   "options_grant": {
     "message": "Allow access to this host"
@@ -784,6 +814,18 @@
   },
   "notice_citekey_dropped": {
     "message": "The citation key “$1” was already taken — the server assigned one of its own."
+  },
+  "notice_citekey_not_applied": {
+    "message": "The source was already in the library and keeps its citation key — “$1” was not applied."
+  },
+  "notice_isbn_dropped": {
+    "message": "The server did not keep the ISBN — the source was saved without it."
+  },
+  "notice_doi_dropped": {
+    "message": "The server did not keep the DOI — the source was saved without it."
+  },
+  "notice_container_title_dropped": {
+    "message": "The server did not keep the work title — the source was saved without it."
   },
   "notice_quote_approximate": {
     "message": "The quote comes from an embedded frame or a restricted page: line breaks and repeated spaces were lost. Please check the wording in the web app."

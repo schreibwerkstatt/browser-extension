@@ -20,6 +20,7 @@ const ui = {
   serverUrlHint: el('server-url-hint'),
   token: el('token'),
   toggleToken: el('toggle-token'),
+  clearToken: el('clear-token'),
   tokenFormatHint: el('token-format-hint'),
   saveConnection: el('save-connection'),
   grantPermission: el('grant-permission'),
@@ -41,12 +42,6 @@ const ui = {
   saveSettings: el('save-settings'),
   settingsSaved: el('settings-saved'),
 
-  capCaptureDetected: el('cap-capture-detected'),
-  capCaptureMode: el('cap-capture-mode'),
-  capByUrlDetected: el('cap-byurl-detected'),
-  capByUrlMode: el('cap-byurl-mode'),
-  capResearchDetected: el('cap-research-detected'),
-  capResearchMode: el('cap-research-mode'),
   capResearchScope: el('cap-research-scope'),
   capProbedAt: el('cap-probed-at'),
 
@@ -56,6 +51,21 @@ const ui = {
 
   versionLine: el('version-line'),
 };
+
+/**
+ * Faehigkeiten mit eigener Zeile. `captureUrls` hat keine: der Rueckfall ist
+ * gleichwertig, es gibt nichts zu entscheiden.
+ *
+ * @type {Array<{name: import('../shared/config.js').CapabilityName, detected: HTMLElement, mode: any}>}
+ */
+const CAPABILITY_ROWS = [
+  { name: 'capture', detected: el('cap-capture-detected'), mode: el('cap-capture-mode') },
+  { name: 'byUrl', detected: el('cap-byurl-detected'), mode: el('cap-byurl-mode') },
+  { name: 'researchList', detected: el('cap-research-detected'), mode: el('cap-research-mode') },
+];
+
+/** Platzhalter fuer ein gespeichertes Token — nie sein Wert. */
+const TOKEN_MASK = '••••••••••••••••';
 
 /** @type {any} */
 let state = null;
@@ -72,8 +82,8 @@ async function reload() {
   state = await send(MSG.GET_STATE);
 
   ui.serverUrl.value = state.serverUrl || '';
-  ui.token.value = state.hasToken ? '••••••••••••••••' : '';
-  ui.token.dataset.untouched = state.hasToken ? 'true' : '';
+  showTokenMask();
+  ui.clearToken.hidden = !state.hasToken;
 
   ui.defaultMode.value = state.settings.defaultMode;
   ui.defaultKind.value = state.settings.defaultKind;
@@ -82,9 +92,7 @@ async function reload() {
   ui.notifications.checked = !!state.settings.notifications;
   ui.duplicateCheck.checked = !!state.settings.duplicateCheck;
 
-  ui.capCaptureMode.value = state.capabilities.capture.mode;
-  ui.capByUrlMode.value = state.capabilities.byUrl.mode;
-  ui.capResearchMode.value = state.capabilities.researchList.mode;
+  for (const row of CAPABILITY_ROWS) row.mode.value = state.capabilities[row.name].mode;
 
   ui.versionLine.textContent = t('options_version', [state.version]);
 
@@ -136,6 +144,16 @@ function wireEvents() {
     ui.tokenFormatHint.hidden = !value || value.startsWith(TOKEN_PREFIX);
   });
 
+  // Die Maske ist kein Wert. Beim Hineingehen muss sie weg, sonst haengte ein
+  // getipptes oder eingefuegtes Token an den Punkten.
+  ui.token.addEventListener('focus', () => {
+    if (ui.token.dataset.untouched === 'true') ui.token.value = '';
+  });
+  ui.token.addEventListener('blur', () => {
+    if (!ui.token.value.trim()) showTokenMask();
+  });
+  ui.clearToken.addEventListener('click', guarded(clearToken));
+
   ui.toggleToken.addEventListener('click', () => {
     const shown = ui.token.type === 'text';
     ui.token.type = shown ? 'password' : 'text';
@@ -151,23 +169,31 @@ function wireEvents() {
 
   ui.saveSettings.addEventListener('click', guarded(saveSettings));
 
-  ui.capCaptureMode.addEventListener(
-    'change',
-    guarded(() => setCapabilityMode('capture', ui.capCaptureMode.value)),
-  );
-  ui.capByUrlMode.addEventListener(
-    'change',
-    guarded(() => setCapabilityMode('byUrl', ui.capByUrlMode.value)),
-  );
-  ui.capResearchMode.addEventListener(
-    'change',
-    guarded(() => setCapabilityMode('researchList', ui.capResearchMode.value)),
-  );
+  for (const row of CAPABILITY_ROWS) {
+    row.mode.addEventListener(
+      'change',
+      guarded(() => setCapabilityMode(row.name, row.mode.value)),
+    );
+  }
 
   ui.flushQueue.addEventListener('click', guarded(flushQueue));
 }
 
 // ------------------------------------------------------------------ Verbindung
+
+/** Zeigt, ob ein Token gespeichert ist; ein leeres Feld aendert daran nichts. */
+function showTokenMask() {
+  ui.token.value = state?.hasToken ? TOKEN_MASK : '';
+  ui.token.dataset.untouched = state?.hasToken ? 'true' : '';
+  ui.tokenFormatHint.hidden = true;
+}
+
+async function clearToken() {
+  if (!window.confirm(t('options_clear_token_confirm'))) return;
+  await send(MSG.CLEAR_TOKEN);
+  await reload();
+  showNotice(ui.connectionResult, t('options_token_cleared'), 'success');
+}
 
 async function saveConnection() {
   hideNotice(ui.connectionResult);
@@ -388,9 +414,9 @@ async function saveSettings() {
 // ---------------------------------------------------------------- Fähigkeiten
 
 function renderCapabilities() {
-  ui.capCaptureDetected.textContent = detectedLabel(state.capabilities.capture.detected);
-  ui.capByUrlDetected.textContent = detectedLabel(state.capabilities.byUrl.detected);
-  ui.capResearchDetected.textContent = detectedLabel(state.capabilities.researchList.detected);
+  for (const row of CAPABILITY_ROWS) {
+    row.detected.textContent = detectedLabel(state.capabilities[row.name].detected);
+  }
 
   // Endpunkt da, Token darf ihn nicht lesen — das ist eine andere Aussage als
   // „nicht erkannt" und muss auch so dastehen.
@@ -412,7 +438,7 @@ function detectedLabel(value) {
 }
 
 /**
- * @param {'capture'|'byUrl'|'researchList'} name
+ * @param {import('../shared/config.js').CapabilityName} name
  * @param {string} mode
  */
 async function setCapabilityMode(name, mode) {

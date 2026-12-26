@@ -51,6 +51,19 @@ export function clientVersion(platform, version) {
   return `${platform}/${version}`;
 }
 
+/** @param {string|undefined} key */
+function idempotencyHeader(key) {
+  return key ? { 'Idempotency-Key': key } : undefined;
+}
+
+/**
+ * @param {number} status
+ * @param {string} message
+ */
+function unexpectedResponse(status, message) {
+  return new ApiError({ status, code: 'CLIENT_UNEXPECTED_RESPONSE', message });
+}
+
 /**
  * @param {object} deps
  * @param {() => Promise<ClientConfig>|ClientConfig} deps.getConfig
@@ -72,6 +85,7 @@ export function createApiClient({ getConfig, fetchImpl, getClientInfo, onAuthErr
    * @param {string} [options.contentType] noetig bei Rohbody
    * @param {Record<string, any>} [options.query]
    * @param {number} [options.timeoutMs]
+   * @param {Record<string, string>} [options.headers] zusaetzliche Kopfzeilen
    * @param {boolean} [options.notifyScopeError] `false` haelt `onScopeError`
    *   zurueck. Noetig fuer Pfade, die einen ANDEREN Scope brauchen als das
    *   Erfassen: dass `content:read` fehlt, heisst nicht, dass das Token zum
@@ -98,6 +112,7 @@ export function createApiClient({ getConfig, fetchImpl, getClientInfo, onAuthErr
 
     /** @type {Record<string, string>} */
     const headers = {
+      ...options.headers,
       Authorization: `Bearer ${config.token}`,
       'X-Client-Platform': info.platform,
       'X-Client-Device': info.device,
@@ -120,6 +135,7 @@ export function createApiClient({ getConfig, fetchImpl, getClientInfo, onAuthErr
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     let response;
+    let text;
     try {
       response = await doFetch(url.toString(), {
         method: options.method || (body !== undefined ? 'POST' : 'GET'),
@@ -130,8 +146,11 @@ export function createApiClient({ getConfig, fetchImpl, getClientInfo, onAuthErr
         cache: 'no-store',
         redirect: 'follow',
       });
+      // Das Zeitlimit deckt auch den Koerper: stockt er, haengt sonst der ganze
+      // Warteschlangen-Durchlauf. Ein abgerissener Koerper ist ein Netzfehler,
+      // keine leere Antwort.
+      text = await response.text();
     } catch (cause) {
-      clearTimeout(timer);
       const aborted = cause && /** @type {any} */ (cause).name === 'AbortError';
       throw new ApiError({
         status: 0,
@@ -150,7 +169,6 @@ export function createApiClient({ getConfig, fetchImpl, getClientInfo, onAuthErr
     // kaputtem JSON, beides als HTML-Seite ohne `error_code`. Ein Parserfehler
     // hier wuerde den Auftrag aus einem Grund scheitern lassen, der nichts mit
     // dem Auftrag zu tun hat.
-    const text = await response.text().catch(() => '');
     /** @type {any} */
     let parsed = null;
     let jsonBody = false;
@@ -193,7 +211,20 @@ export function createApiClient({ getConfig, fetchImpl, getClientInfo, onAuthErr
       throw error;
     }
 
-    return jsonBody ? parsed : text;
+    // Ein Erfolg des Servers ist immer JSON. Alles andere kam nicht von ihm —
+    // die Anmeldeseite eines Proxys, ein WLAN-Portal — und darf nie als
+    // „gespeichert" gelten.
+    if (!jsonBody) throw unexpectedResponse(response.status, 'response is not JSON');
+    return parsed;
+  }
+
+  /**
+   * @param {any} data
+   * @returns {Array<Record<string, any>>}
+   */
+  function expectList(data) {
+    if (!Array.isArray(data)) throw unexpectedResponse(200, 'response is not a list');
+    return data;
   }
 
   return {
@@ -201,16 +232,22 @@ export function createApiClient({ getConfig, fetchImpl, getClientInfo, onAuthErr
 
     /** @returns {Promise<Array<Record<string, any>>>} */
     async getBooks() {
-      const data = await request('/content/books');
-      return Array.isArray(data) ? data : [];
+      return expectList(await request('/content/books'));
     },
 
     /**
      * @param {Record<string, any>} payload
+     * @param {{idempotencyKey?: string}} [options] derselbe Schluessel liefert
+     *   24 h lang dasselbe Fundstueck statt eines zweiten (Vertrag api 8). Ein
+     *   aelterer Server ignoriert die Kopfzeile.
      * @returns {Promise<Record<string, any>>}
      */
-    createResearchItem(payload) {
-      return request('/research', { method: 'POST', json: payload });
+    createResearchItem(payload, { idempotencyKey } = {}) {
+      return request('/research', {
+        method: 'POST',
+        json: payload,
+        headers: idempotencyHeader(idempotencyKey),
+      });
     },
 
     /**
@@ -236,6 +273,8 @@ export function createApiClient({ getConfig, fetchImpl, getClientInfo, onAuthErr
      * @param {string} [params.sort]
      * @param {boolean} [params.archived] auch archivierte mitliefern
      * @param {number} [params.limit]
+     * @param {number} [params.offset] ab Vertrag api 8; ein aelterer Server
+     *   ignoriert ihn und liefert wieder die erste Seite
      * @returns {Promise<Array<Record<string, any>>>}
      */
     async listResearch(params = /** @type {any} */ ({})) {
@@ -251,9 +290,10 @@ export function createApiClient({ getConfig, fetchImpl, getClientInfo, onAuthErr
           sort: params.sort,
           archived: params.archived ? '1' : undefined,
           limit: limit === null ? undefined : limit,
+          offset: params.offset || undefined,
         },
       });
-      return Array.isArray(data) ? data : [];
+      return expectList(data);
     },
 
     /**
@@ -360,6 +400,8 @@ export function createApiClient({ getConfig, fetchImpl, getClientInfo, onAuthErr
      * also der Doppelklick.
      *
      * @param {Record<string, any>} payload
+     * @param {{idempotencyKey?: string}} [options] wie bei `createResearchItem`;
+     *   auf `/capture` ab Vertrag api 21, aeltere Server ignorieren ihn
      * @returns {Promise<{
      *   research_item?: Record<string, any>,
      *   research_created?: boolean,
@@ -368,8 +410,8 @@ export function createApiClient({ getConfig, fetchImpl, getClientInfo, onAuthErr
      *   source_linked?: boolean,
      * }>}
      */
-    capture(payload) {
-      return request('/capture', { method: 'POST', json: payload });
+    capture(payload, { idempotencyKey } = {}) {
+      return request('/capture', { method: 'POST', json: payload, headers: idempotencyHeader(idempotencyKey) });
     },
   };
 }

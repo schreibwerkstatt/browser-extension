@@ -15,6 +15,8 @@
  * im Moment einer vom Nutzer ausgeloesten Erfassung — kein Hintergrundverkehr.
  */
 
+import { isRouteMissing } from '../shared/errors.js';
+
 /** Harmlose URL fuer die by-url-Probe. Reserviert nach RFC 2606. */
 const PROBE_URL = 'https://example.com/schreibwerkstatt-probe';
 
@@ -114,17 +116,46 @@ export async function probeResearchList(api) {
 }
 
 /**
+ * Kennt `POST /capture` das Feld `urls`? (Vertrag api 21)
+ *
+ * `GET /config` ist fuer `capture`-Token gesperrt, die Vertragsnummer also nicht
+ * lesbar. Gefragt wird mit einem falschen Typ UND ohne jeden Inhalt: ein neuer
+ * Server beanstandet das Feld (`INVALID_FIELD`), ein aelterer uebersieht es und
+ * lehnt den leeren Fund ab (`EMPTY`). Angelegt wird in keinem Fall etwas.
+ *
  * @param {ReturnType<typeof import('./api-client.js').createApiClient>} api
- * @returns {Promise<{capture: boolean|null, byUrl: boolean|null, researchList: boolean|null, researchScopeMissing: boolean}>}
+ * @param {number|string|null|undefined} bookId ein beschreibbares Buch; ohne
+ *   eines kommt der Request nicht bis zur Feldpruefung
+ * @returns {Promise<boolean|null>}
  */
-export async function probeCapabilities(api) {
-  const [capture, byUrl, research] = await Promise.all([
+export async function probeCaptureUrls(api, bookId) {
+  if (bookId === null || bookId === undefined) return null;
+  try {
+    await api.capture({ book_id: bookId, mode: 'research', urls: 'probe' });
+    return null;
+  } catch (error) {
+    const err = /** @type {any} */ (error);
+    if (err.code === 'INVALID_FIELD' && err.params?.field === 'urls') return true;
+    // Jede andere fachliche Ablehnung heisst: an `urls` hat er sich nicht gestoert.
+    return (err.status === 400 && err.jsonBody === true) || isRouteMissing(err) ? false : null;
+  }
+}
+
+/**
+ * @param {ReturnType<typeof import('./api-client.js').createApiClient>} api
+ * @param {{bookId?: number|string|null}} [options]
+ * @returns {Promise<Record<import('../shared/config.js').CapabilityName, boolean|null> & {researchScopeMissing: boolean}>}
+ */
+export async function probeCapabilities(api, { bookId = null } = {}) {
+  const [capture, captureUrls, byUrl, research] = await Promise.all([
     probeCapture(api),
+    probeCaptureUrls(api, bookId),
     probeByUrl(api),
     probeResearchList(api),
   ]);
   return {
     capture,
+    captureUrls,
     byUrl,
     researchList: research.detected,
     researchScopeMissing: research.scopeMissing,

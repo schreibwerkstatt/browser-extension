@@ -12,23 +12,22 @@
  */
 
 import { ApiError, isRouteMissing } from '../shared/errors.js';
+import { droppedIdentifiers } from '../shared/identifiers.js';
+import { LIMITS, jsonByteLength, validateBinarySize } from '../shared/limits.js';
 import {
-  LIMITS,
-  clampCapturePayload,
-  clampResearchPayload,
-  clampSourcePayload,
-  jsonByteLength,
-  validateBinarySize,
-  validateResearchPayload,
-  validateSourcePayload,
-  validateUrls,
-} from '../shared/limits.js';
-import { serverNormalizeUrl } from '../shared/url.js';
+  buildCapturePayload,
+  buildResearchPayload,
+  buildSourcePayload,
+  unifiedCaptureFits,
+  validateIntent,
+  wantsResearch,
+  wantsSource,
+} from '../shared/payloads.js';
 
 /**
  * @typedef {object} RunContext
  * @property {ReturnType<typeof import('./api-client.js').createApiClient>} api
- * @property {{capture: boolean, byUrl: boolean}} capabilities
+ * @property {{capture: boolean, byUrl: boolean, captureUrls?: boolean}} capabilities
  * @property {(event: string, detail?: Record<string, any>) => void} [log]
  * @property {(name: 'capture'|'byUrl') => void} [onCapabilityMissing]
  * @property {(progress: import('../shared/config.js').CaptureProgress) => Promise<void>|void} [onProgress]
@@ -45,11 +44,6 @@ import { serverNormalizeUrl } from '../shared/url.js';
 async function checkpoint(ctx, progress) {
   if (ctx.onProgress) await ctx.onProgress(progress);
 }
-
-const wantsResearch = (mode) => mode === 'research' || mode === 'both';
-const wantsSource = (mode) => mode === 'source' || mode === 'both';
-
-const hasText = (v) => typeof v === 'string' && v.trim().length > 0;
 
 /**
  * Wirft einen Fehler, der wie ein Server-400 aussieht, damit die Queue ihn
@@ -68,6 +62,23 @@ function throwValidation(problems) {
 }
 
 /**
+ * Kennung eines eben angelegten Datensatzes — oder ein Fehler.
+ *
+ * Eine Antwort ohne `id` beweist nicht, dass etwas gespeichert wurde. Ohne diese
+ * Pruefung gaelte der Auftrag als erledigt und verliesse die Warteschlange.
+ *
+ * @param {any} record
+ * @returns {number|string}
+ */
+function requireId(record) {
+  const id = record && typeof record === 'object' ? record.id : undefined;
+  if (id === undefined || id === null || id === '') {
+    throw new ApiError({ status: 200, code: 'CLIENT_UNEXPECTED_RESPONSE', message: 'response without id' });
+  }
+  return id;
+}
+
+/**
  * @param {import('../shared/config.js').CaptureJob} job
  * @param {RunContext} ctx
  * @returns {Promise<import('../shared/config.js').CaptureProgress>}
@@ -77,8 +88,12 @@ export async function runCaptureJob(job, ctx) {
   const { api, capabilities, log = () => {} } = ctx;
 
   const untouched = !progress.researchItemId && !progress.sourceId;
+  if (untouched) {
+    const problems = validateIntent(intent);
+    if (problems.length) throwValidation(problems);
+  }
 
-  if (capabilities.capture && untouched && unifiedCaptureFits(intent)) {
+  if (capabilities.capture && untouched && unifiedCaptureFits(intent, capabilities)) {
     const done = await tryUnifiedCapture(job, ctx);
     if (done) return progress;
   }
@@ -86,11 +101,8 @@ export async function runCaptureJob(job, ctx) {
   // -------------------------------------------------------------- Recherche
   if (wantsResearch(intent.mode) && !progress.researchItemId) {
     const { payload } = buildResearchPayload(intent);
-    const problems = validateResearchPayload(payload, { verbatimBody: isVerbatim(intent) });
-    if (problems.length) throwValidation(problems);
-
-    const item = await createResearchItem(payload, ctx);
-    progress.researchItemId = item && (item.id ?? item.research_item?.id) ? (item.id ?? item.research_item.id) : null;
+    const item = await createResearchItem(payload, ctx, job.id);
+    progress.researchItemId = requireId(item?.research_item ?? item);
     progress.researchCreated = true;
     progress.via = progress.via || 'split';
     log('research-created', { id: progress.researchItemId });
@@ -130,25 +142,9 @@ export async function runCaptureJob(job, ctx) {
  */
 async function tryUnifiedCapture(job, ctx) {
   const { intent, progress } = job;
-  const { api, log = () => {}, onCapabilityMissing } = ctx;
+  const { api, capabilities, log = () => {}, onCapabilityMissing } = ctx;
 
-  const { payload } = buildCapturePayload(intent);
-
-  // Dieselben Pruefungen wie auf dem Fallback-Pfad. Ohne sie waere der
-  // Ein-Request-Pfad die Luecke, durch die ein zu langes Zitat ungeprueft
-  // hinausgeht — der Server kuerzt es dann still, und die Erweiterung quittiert
-  // einen Wortlaut, den so niemand gespeichert hat.
-  const problems = [
-    ...(wantsResearch(intent.mode)
-      ? validateResearchPayload(payload, { verbatimBody: isVerbatim(intent) })
-      : []),
-    ...(wantsSource(intent.mode) ? validateSourcePayload(payload) : []),
-    // `validateResearchPayload` prueft die Adresse schon mit; im reinen
-    // Quellen-Modus muss es eigens geschehen — `/capture` lehnt eine zu lange
-    // `url` auch dann ab (`INVALID_URL`), `POST /sources` dagegen nicht.
-    ...(wantsResearch(intent.mode) ? [] : validateUrls(payload)),
-  ];
-  if (problems.length) throwValidation(problems);
+  const { payload } = buildCapturePayload(intent, { withUrls: capabilities.captureUrls });
 
   // Der JSON-Koerper laeuft in den Body-Parser, nicht in die Route: 256 kB
   // ueberschritten heisst `413` OHNE `error_code`, als HTML-Seite. Vorher
@@ -165,7 +161,7 @@ async function tryUnifiedCapture(job, ctx) {
 
   let result;
   try {
-    result = (await captureOnce(api, payload, log)) || {};
+    result = (await captureOnce(api, payload, log, job.id)) || {};
   } catch (error) {
     const err = /** @type {any} */ (error);
     if (isRouteMissing(err)) {
@@ -177,6 +173,9 @@ async function tryUnifiedCapture(job, ctx) {
   }
 
   {
+    // Erst pruefen, dann verbuchen: fehlt ein Teil, ist nichts bewiesen.
+    if (wantsResearch(intent.mode)) requireId(result.research_item);
+    if (wantsSource(intent.mode)) requireId(result.source);
     progress.via = 'capture';
 
     // Der Vertrag antwortet mit drei Flags — `research_created`,
@@ -189,6 +188,12 @@ async function tryUnifiedCapture(job, ctx) {
     if (result.source) {
       progress.sourceId = result.source.id ?? null;
       progress.sourceCreated = result.source_created !== false;
+      // Nur an einer NEUEN Quelle ist ein leeres Feld ein Verlust; eine
+      // wiederverwendete behaelt ihre eigenen Angaben.
+      if (progress.sourceCreated) {
+        const dropped = droppedIdentifiers(payload, result.source);
+        if (dropped.length) progress.identifiersDropped = dropped;
+      }
       // `source_linked` heisst „DIESER Aufruf hat verknuepft" — `false` also
       // „hing schon am Buch", nicht „haengt nicht dran". Der Aufruf ist
       // transaktional; in beiden Faellen ist die Quelle danach am Buch, deshalb
@@ -226,14 +231,17 @@ async function tryUnifiedCapture(job, ctx) {
  * @param {RunContext['api']} api
  * @param {Record<string, any>} payload
  * @param {(event: string, detail?: Record<string, any>) => void} log
+ * @param {string} idempotencyKey deckt die Wiederholung nach Stunden ab; das
+ *   Doppelklick-Fenster des Servers reicht nur zehn Minuten. Eine
+ *   Fehlerantwort belegt den Schluessel nicht.
  */
-async function captureOnce(api, payload, log) {
+async function captureOnce(api, payload, log, idempotencyKey) {
   try {
-    return await api.capture(payload);
+    return await api.capture(payload, { idempotencyKey });
   } catch (error) {
     if (/** @type {any} */ (error).code !== 'CITEKEY_TAKEN') throw error;
     log('capture-citekey-race-retry');
-    return api.capture(payload);
+    return api.capture(payload, { idempotencyKey });
   }
 }
 
@@ -250,166 +258,27 @@ async function captureOnce(api, payload, log) {
  * Das Feld geht NUR im zweiten Anlauf mit: ein Server, der `DUPLICATE_URL`
  * sendet, kennt es per Vertrag; einem aelteren wird es nie gezeigt.
  *
+ * Beide Anlaeufe tragen den Auftrag als `Idempotency-Key`. Geht die Antwort
+ * verloren, nachdem der Server schon angelegt hat, bekaeme die Wiederholung
+ * sonst `DUPLICATE_URL` auf das EIGENE Fundstueck — und das Nachsenden legte es
+ * ein zweites Mal an. Der Server prueft den Schluessel vor der Dublette.
+ *
  * @param {Record<string, any>} payload
  * @param {RunContext} ctx
+ * @param {string} idempotencyKey
  */
-async function createResearchItem(payload, ctx) {
+async function createResearchItem(payload, ctx, idempotencyKey) {
   const { api, log = () => {} } = ctx;
   try {
-    return await api.createResearchItem(payload);
+    return await api.createResearchItem(payload, { idempotencyKey });
   } catch (error) {
     const err = /** @type {any} */ (error);
     if (err.code !== 'DUPLICATE_URL') throw error;
     log('research-duplicate-url', {
       existingId: err.params?.existing_id ?? null,
     });
-    return api.createResearchItem({ ...payload, allow_duplicate: true });
+    return api.createResearchItem({ ...payload, allow_duplicate: true }, { idempotencyKey });
   }
-}
-
-/**
- * Bibliografische Felder, die `POST /sources` und `POST /capture` gemeinsam
- * erwarten — ohne `title` und `url`, weil die beiden Endpunkte sie aus
- * unterschiedlichen Quellen ziehen, und ohne `citekey`, das nur `/sources`
- * annimmt (siehe `unifiedCaptureFits`).
- *
- * @param {Record<string, any>} draft
- */
-function sourceFields(draft) {
-  return {
-    authors: Array.isArray(draft.authors) ? draft.authors : [],
-    editors: Array.isArray(draft.editors) ? draft.editors : [],
-    container_title: draft.container_title || '',
-    publisher: draft.publisher || '',
-    place: draft.place || '',
-    year: draft.year || null,
-    doi: draft.doi || '',
-    isbn: draft.isbn || '',
-    csl_type: draft.csl_type || 'website',
-    accessed_at: draft.accessed_at || '',
-    note: draft.note || '',
-  };
-}
-
-/**
- * Baut den Koerper fuer `POST /capture` — VOLLSTAENDIG.
- *
- * Er trug lange nur die Haelfte der Felder: ohne `csl_type` setzt der Server
- * `website`, und `editors`, `publisher`, `place`, `isbn` und `note` fielen
- * ersatzlos weg. Ein Buch mit ISBN verlor auf dem besseren Weg also Angaben,
- * die der Fallback-Pfad vollstaendig uebertrug.
- *
- * `source` traegt wie in `POST /research` die Herkunfts-URL als String;
- * `url` ist die Adresse, aus der der Server die Quelle bildet.
- *
- * Die bibliografischen Felder stammen aus `sourceFields` — derselbe Ort, an
- * dem auch `buildSourcePayload` sie zieht. So kann der bessere Weg nicht das
- * schlechtere Ergebnis liefern.
- *
- * @param {import('../shared/config.js').CaptureIntent} intent
- * @returns {{ payload: Record<string, any>, truncations: import('../shared/limits.js').Truncation[] }}
- */
-export function buildCapturePayload(intent) {
-  /** @type {Partial<import('../shared/config.js').SourceDraft>} */
-  const draft = intent.source || {};
-  const url = intent.normalizedUrl || intent.url || '';
-
-  const payload = {
-    book_id: intent.bookId,
-    mode: intent.mode,
-    url: draft.url || url,
-    title: intent.title,
-    body: intent.body,
-    kind: intent.kind,
-    tags: Array.isArray(intent.tags) ? intent.tags : [],
-    source: url,
-    ...sourceFields(draft),
-  };
-
-  return clampCapturePayload(payload, { verbatimBody: isVerbatim(intent) });
-}
-
-/**
- * Traegt dieser Auftrag einen wortwoertlichen Fund?
- *
- * Dann darf `body` nicht gekuerzt werden — im Grenzfall wird der Auftrag
- * sichtbar abgelehnt. Siehe CLAUDE.md, „Wortlauttreue".
- *
- * @param {import('../shared/config.js').CaptureIntent} intent
- */
-function isVerbatim(intent) {
-  return intent.kind === 'quote';
-}
-
-/**
- * Kann dieser Auftrag ueberhaupt ueber `POST /capture` gehen?
- *
- * `/capture` kennt kein `citekey`, und zwar mit Absicht: der Zitierschluessel
- * ist Sache der Autorin oder des Autors, `409 CITEKEY_TAKEN` deckt dort nur
- * den Wettlauf zweier gleichzeitiger Anfragen ab (geklaert am 2026-08-02).
- * Wer einen vergeben hat, nimmt deshalb dauerhaft den Fallback-Pfad — dort
- * nimmt `POST /sources` ihn an. Ihn auf dem Ein-Request-Pfad einfach
- * mitzuschicken waere ein erfundenes Feld; ihn wegzulassen waere stiller
- * Datenverlust.
- *
- * @param {import('../shared/config.js').CaptureIntent} intent
- */
-export function unifiedCaptureFits(intent) {
-  return !hasText(intent.source && intent.source.citekey);
-}
-
-/**
- * @param {import('../shared/config.js').CaptureIntent} intent
- * @returns {{ payload: Record<string, any>, truncations: import('../shared/limits.js').Truncation[] }}
- */
-export function buildResearchPayload(intent) {
-  /** @type {Array<{url: string, label: string}>} */
-  const urls = [];
-  const seen = new Set();
-  for (const entry of intent.urls || []) {
-    if (!entry || !hasText(entry.url)) continue;
-    const value = entry.url.trim();
-    // Verglichen wird nach SERVER-Regeln, gesendet wird der Wortlaut. Zwei
-    // Adressen, die der Server verschmilzt, duerfen hier nicht als zwei
-    // Verweise landen. Was er nicht parsen kann, bleibt mit sich selbst
-    // verglichen — lieber ein Verweis zu viel als einer verschluckt.
-    const key = serverNormalizeUrl(value) || value;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    urls.push({ url: value, label: entry.label || '' });
-  }
-
-  return clampResearchPayload(
-    {
-      book_id: intent.bookId,
-      kind: intent.kind,
-      title: intent.title,
-      body: intent.body,
-      // Laut Absprache: `source` traegt die Herkunfts-URL als String.
-      source: intent.normalizedUrl || intent.url || '',
-      urls,
-      tags: Array.isArray(intent.tags) ? intent.tags : [],
-    },
-    { verbatimBody: isVerbatim(intent) },
-  );
-}
-
-/**
- * @param {import('../shared/config.js').CaptureIntent} intent
- * @returns {{ payload: Record<string, any>, truncations: import('../shared/limits.js').Truncation[] }}
- */
-export function buildSourcePayload(intent) {
-  /** @type {Partial<import('../shared/config.js').SourceDraft>} */
-  const draft = intent.source || {};
-  const fallbackUrl = intent.normalizedUrl || intent.url || '';
-  /** @type {Record<string, any>} */
-  const payload = {
-    title: draft.title || '',
-    url: draft.url || fallbackUrl,
-    ...sourceFields(draft),
-  };
-  if (hasText(draft.citekey)) payload.citekey = draft.citekey.trim();
-  return clampSourcePayload(payload);
 }
 
 /**
@@ -435,6 +304,10 @@ async function createOrReuseSource(job, ctx) {
           progress.linkedBookIds.push(intent.bookId);
           progress.sourceLinked = true;
         }
+        // Eine vorhandene Quelle behaelt ihren Schluessel. Den getippten still
+        // fallen zu lassen waere derselbe Verlust wie bei `CITEKEY_TAKEN`.
+        const wanted = (intent.source?.citekey || '').trim();
+        if (wanted && wanted !== found.source.citekey) progress.citekeyNotApplied = wanted;
         log('source-reused', { id: progress.sourceId });
         return;
       }
@@ -447,8 +320,6 @@ async function createOrReuseSource(job, ctx) {
   }
 
   const { payload } = buildSourcePayload(intent);
-  const problems = validateSourcePayload(payload);
-  if (problems.length) throwValidation(problems);
 
   let source;
   try {
@@ -464,7 +335,7 @@ async function createOrReuseSource(job, ctx) {
       // ueber eine Quelle, die unter einem anderen Schluessel liegt als dem
       // gewaehlten. Genau dieser stille Verlust ist auch die Begruendung
       // dafuer, dass ein Auftrag mit `citekey` ueberhaupt diesen Weg nimmt
-      // (siehe `unifiedCaptureFits`) — dann darf er hier nicht doch passieren.
+      // (siehe `unifiedCaptureFits` in `shared/payloads.js`) — dann darf er hier nicht doch passieren.
       log('citekey-taken-retry', { citekey: payload.citekey });
       progress.citekeyDropped = payload.citekey;
       const { citekey, ...withoutCitekey } = payload;
@@ -474,7 +345,7 @@ async function createOrReuseSource(job, ctx) {
     }
   }
 
-  progress.sourceId = source && source.id !== undefined ? source.id : null;
+  progress.sourceId = requireId(source);
   progress.sourceCreated = true;
   progress.via = progress.via || 'split';
   log('source-created', { id: progress.sourceId });

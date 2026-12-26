@@ -23,6 +23,12 @@
  * @typedef {{ key: string, substitutions: string[] }} IncompleteNotice
  */
 
+const DROPPED_IDENTIFIER_KEYS = Object.freeze({
+  isbn: 'notice_isbn_dropped',
+  doi: 'notice_doi_dropped',
+  container_title: 'notice_container_title_dropped',
+});
+
 /**
  * Hat dieser Auftrag seine Anhaenge verloren?
  *
@@ -68,6 +74,17 @@ export function incompleteNotices(progress = {}) {
   const citekey = typeof progress.citekeyDropped === 'string' ? progress.citekeyDropped.trim() : '';
   if (citekey) {
     notices.push({ key: 'notice_citekey_dropped', substitutions: [citekey] });
+  }
+
+  const notApplied = typeof progress.citekeyNotApplied === 'string' ? progress.citekeyNotApplied.trim() : '';
+  if (notApplied) {
+    notices.push({ key: 'notice_citekey_not_applied', substitutions: [notApplied] });
+  }
+
+  // `/capture` laesst unbrauchbare Kennungen still weg (shared/identifiers.js).
+  const dropped = Array.isArray(progress.identifiersDropped) ? progress.identifiersDropped : [];
+  for (const [field, key] of Object.entries(DROPPED_IDENTIFIER_KEYS)) {
+    if (dropped.includes(field)) notices.push({ key, substitutions: [] });
   }
 
   // Wortlauttreue nicht gewaehrleistet: Chrome hat die Markierung geliefert,

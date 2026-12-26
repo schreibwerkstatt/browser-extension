@@ -13,6 +13,7 @@ import {
   DEFAULT_SETTINGS,
   STORAGE_KEYS,
   TOKEN_STATE,
+  mapCapabilities,
   withDefaults,
 } from '../shared/config.js';
 import { normalizeServerUrl } from '../shared/url.js';
@@ -89,6 +90,15 @@ export function createStore({
     return /** @type {import('../shared/config.js').TokenState} */ (stored[STORAGE_KEYS.TOKEN_STATE]) || TOKEN_STATE.UNKNOWN;
   }
 
+  /**
+   * Der Server hat das Token auf einem LESEPFAD angenommen. Das widerlegt
+   * „ungueltig", nicht aber „darf nicht erfassen" — sonst verschwaende die
+   * Warnung beim naechsten Buecherabruf, ohne dass sich etwas geaendert haette.
+   */
+  async function confirmTokenAccepted() {
+    if ((await getTokenState()) !== TOKEN_STATE.SCOPE_MISSING) await setTokenState(TOKEN_STATE.VALID);
+  }
+
   async function getCapabilities() {
     const state = await readState();
     return state[STORAGE_KEYS.CAPABILITIES];
@@ -117,25 +127,18 @@ export function createStore({
   }
 
   /**
-   * @param {{capture?: boolean|null, byUrl?: boolean|null, researchList?: boolean|null, researchScopeMissing?: boolean}} detected
+   * @param {Partial<Record<import('../shared/config.js').CapabilityName, boolean|null>> & {researchScopeMissing?: boolean}} detected
    */
   async function saveDetectedCapabilities(detected) {
     return serializeCapabilities(async () => {
       const current = await getCapabilities();
       const next = {
-        ...current,
-        capture: { ...current.capture, detected: pick(detected.capture, current.capture.detected) },
-        byUrl: { ...current.byUrl, detected: pick(detected.byUrl, current.byUrl.detected) },
-        researchList: {
-          ...current.researchList,
-          detected: pick(detected.researchList, current.researchList.detected),
-          scopeMissing:
-            detected.researchScopeMissing === undefined
-              ? current.researchList.scopeMissing
-              : !!detected.researchScopeMissing,
-        },
+        ...mapCapabilities((name) => ({ ...current[name], detected: pick(detected[name], current[name].detected) })),
         probedAt: Date.now(),
       };
+      if (detected.researchScopeMissing !== undefined) {
+        next.researchList.scopeMissing = !!detected.researchScopeMissing;
+      }
       await writeState({ [STORAGE_KEYS.CAPABILITIES]: next });
       return next;
     });
@@ -157,9 +160,7 @@ export function createStore({
     return serializeCapabilities(async () => {
       const current = await getCapabilities();
       const next = {
-        capture: { mode: current.capture.mode, detected: null },
-        byUrl: { mode: current.byUrl.mode, detected: null },
-        researchList: { mode: current.researchList.mode, detected: null, scopeMissing: false },
+        ...mapCapabilities((name, empty) => ({ ...empty, mode: current[name].mode })),
         probedAt: 0,
       };
       await writeState({ [STORAGE_KEYS.CAPABILITIES]: next });
@@ -168,7 +169,7 @@ export function createStore({
   }
 
   /**
-   * @param {'capture'|'byUrl'|'researchList'} name
+   * @param {import('../shared/config.js').CapabilityName} name
    * @param {'auto'|'on'|'off'} mode
    */
   async function setCapabilityMode(name, mode) {
@@ -199,6 +200,7 @@ export function createStore({
     saveQueue,
     setTokenState,
     getTokenState,
+    confirmTokenAccepted,
     getCapabilities,
     saveDetectedCapabilities,
     resetDetectedCapabilities,

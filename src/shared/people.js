@@ -63,14 +63,41 @@ const isAllCaps = (token) => {
  * @param {string} value
  * @returns {boolean}
  */
-function looksLikeOrganisation(value) {
+function hasOrganisationHint(value) {
   // Bindestriche mit aufloesen, damit „Max-Planck-Institut" als Koerperschaft
   // erkannt wird. Das betrifft nur diese Pruefung, nicht die Zerlegung selbst.
   const lower = ` ${value.toLowerCase().replace(/[(),/\-–—]/g, ' ')} `;
-  if (ORGANISATION_HINTS.some((hint) => lower.includes(` ${hint} `))) return true;
+  return ORGANISATION_HINTS.some((hint) => lower.includes(` ${hint} `));
+}
+
+/** @param {string} value */
+function looksLikeOrganisation(value) {
+  const parts = value.split(',').map(collapse);
+  if (parts.length === 2 && parts[0] && parts[1]) return commaMeansOrganisation(parts[0], parts[1]);
+  return hasOrganisationHint(value) || startsWithArticle(value);
+}
+
+/**
+ * „Nachname, Vorname" oder doch eine Koerperschaft?
+ *
+ * Mit Komma ist die Lage viel klarer als ohne: „Press, William H." und „Le Guin,
+ * Ursula K." sind Personen, obwohl „press" sonst auf einen Verlag und „le" auf
+ * einen Zeitungsnamen deutet. Als Koerperschaft zaehlt nur noch, was vor dem
+ * Komma mehrteilig ist („Harvard University, Cambridge") oder danach ein
+ * Organisationswort traegt („Beispiel, Inc.").
+ *
+ * @param {string} left
+ * @param {string} right
+ */
+function commaMeansOrganisation(left, right) {
+  if (hasOrganisationHint(right) || /^(the|die|der|das|les)\s/i.test(left)) return true;
+  return /[\s\-–—/]/.test(left) && hasOrganisationHint(left);
+}
+
+/** @param {string} value */
+function startsWithArticle(value) {
   // "The Guardian", "Die Zeit" — Artikel am Anfang sind kein Personenname.
-  if (/^(the|die|der|das|les|la|le|el|il)\s/i.test(value)) return true;
-  return false;
+  return /^(the|die|der|das|les|la|le|el|il)\s/i.test(value);
 }
 
 /**
@@ -117,6 +144,10 @@ export function parsePerson(raw) {
   if (!value) return null;
 
   if (looksLikeOrganisation(value)) return { literal: value };
+
+  // „Smith & Wesson" als EIN Name (JSON-LD `name`) ist eine Firma. Listen mit
+  // `&` hat `parsePeople` vorher schon zerlegt.
+  if (/\s&\s/.test(value)) return { literal: value };
 
   // E-Mail-Adressen und URLs sind keine Namen.
   if (/@|https?:\/\//i.test(value)) return { literal: value };
@@ -282,6 +313,15 @@ function looksLikeFullName(part) {
  * @param {string[]} parts
  */
 function looksLikePairs(parts) {
+  // „Anna Berg, Tom Stein, Eva Kurz, Max Lang" sind vier ganze Namen: jeder Teil
+  // hat mehrere Woerter, keiner beginnt mit einem Partikel („van der Meer, Jan
+  // Piet, …"), und kein Vorname besteht nur aus Initialen.
+  const words = parts.map((part) => part.split(' '));
+  const fullNames =
+    words.every((tokens) => tokens.length > 1 && !PARTICLES.has(tokens[0].toLowerCase())) &&
+    !words.some((tokens, i) => i % 2 === 1 && tokens.every((token) => /^(?:\p{L}\.-?)+$/u.test(token)));
+  if (fullNames) return false;
+
   for (let i = 1; i < parts.length; i += 2) {
     const tokens = parts[i].split(' ');
     if (tokens.length > 3) return false;
@@ -326,4 +366,29 @@ export function formatPerson(person) {
 export function formatPeople(people) {
   if (!Array.isArray(people)) return '';
   return people.map(formatPerson).filter(Boolean).join('; ');
+}
+
+
+/**
+ * Liest ein Personenfeld zurueck, das `formatPeople` gefuellt hat.
+ *
+ * Text ist fuer Namen verlustbehaftet: aus der Koerperschaft „Ernst & Young"
+ * wuerden beim Zerlegen zwei Personen. Was der Nutzer nicht angefasst hat,
+ * bleibt deshalb die strukturierte Angabe, aus der es entstand.
+ *
+ * @param {string} text
+ * @param {Person[]} [known] Personen, mit denen das Feld gefuellt wurde
+ * @returns {Person[]}
+ */
+export function parsePeopleField(text, known = []) {
+  const byText = new Map(known.map((person) => [formatPerson(person), person]));
+  return dedupe(
+    String(text || '')
+      .split(';')
+      .map(collapse)
+      .flatMap((part) => {
+        const same = byText.get(part);
+        return same ? [same] : parsePeople(part);
+      }),
+  );
 }

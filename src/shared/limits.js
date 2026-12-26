@@ -22,6 +22,8 @@
  *    beschnitten, sondern im Grenzfall sichtbar abgelehnt.
  */
 
+import { isAcceptedDoi, isAcceptedIsbn, isBareUrlTitle } from './identifiers.js';
+
 export const LIMITS = Object.freeze({
   TITLE_MAX: 300,
   BODY_MAX: 20000,
@@ -293,9 +295,8 @@ export function jsonByteLength(payload) {
  * ganzen Request. Gekuerzt wird nie; eine abgeschnittene Adresse zeigt
  * woandershin.
  *
- * `POST /sources` kennt keine Laengengrenze fuer `url` — deshalb steckt diese
- * Pruefung nicht in `validateSourcePayload`, sondern wird fuer `/capture`
- * eigens aufgerufen.
+ * Gilt seit Server v7.3.0 auch fuer `url` von `POST /sources`; die Pruefung
+ * steckt deshalb in `validateResearchPayload` UND `validateSourcePayload`.
  *
  * @param {Record<string, any>} payload
  * @returns {ValidationProblem[]}
@@ -401,9 +402,20 @@ export function validateSourcePayload(payload = {}) {
     problems.push({ field: 'title', key: 'validation_source_identity' });
   }
 
-  // Spiegelt INVALID_URL: der Server verlangt eine normalisierbare http(s)-URL.
-  if (hasText(payload.url) && !/^https?:\/\//i.test(payload.url.trim())) {
-    problems.push({ field: 'url', key: 'validation_url_scheme' });
+  // Spiegelt INVALID_URL.
+  problems.push(...validateUrls({ url: payload.url }));
+
+  // Spiegelt INVALID_ISBN, INVALID_DOI und CONTAINER_TITLE_URL. `/capture`
+  // lehnt diese Werte nicht ab, sondern laesst sie still weg — umso wichtiger,
+  // dass sie hier auffallen.
+  if (hasText(payload.isbn) && !isAcceptedIsbn(payload.isbn)) {
+    problems.push({ field: 'isbn', key: 'validation_isbn_invalid' });
+  }
+  if (hasText(payload.doi) && !isAcceptedDoi(payload.doi)) {
+    problems.push({ field: 'doi', key: 'validation_doi_invalid' });
+  }
+  if (isBareUrlTitle(payload.container_title)) {
+    problems.push({ field: 'container_title', key: 'validation_container_title_url' });
   }
 
   // Ein zu langer Titel wird gekuerzt, nicht abgelehnt — `clampSourcePayload`.

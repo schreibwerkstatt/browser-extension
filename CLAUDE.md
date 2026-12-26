@@ -83,10 +83,11 @@ Client heute nutzt — die Lesepfade `GET /research/tags`, `GET /sources`,
 > hat ihn inzwischen entfernt und die Liste als Rechte-Liste kenntlich gemacht.
 > **Pfade kommen aus `docs/clients.md`, nie aus der Allowlist.**
 
-> **Stand:** gegen `../schreibwerkstatt` bei Commit `4dca4a54` (2026-11-07,
-> Vertrag `api 6` laut `contract/version.json`) abgeglichen — Fehlercodes,
-> Grenzwerte und Anlege-Regeln gegen `docs/clients.md` und
-> `contract/CHANGELOG.md`. Vorher zuletzt `ff4e3cae` (2026-08-01/02). Wer den
+> **Stand:** gegen `../schreibwerkstatt` bei Commit `af518034` (v7.5.9,
+> 2026-12-25, Vertrag `api 18` laut `contract/version.json`) abgeglichen —
+> Fehlercodes, Grenzwerte und Anlege-Regeln gegen `docs/clients.md`,
+> `contract/CHANGELOG.md` und die Routen. Vorher zuletzt `4dca4a54`
+> (2026-11-07, `api 6`). Wer den
 > Vertrag erneut abgleicht, aktualisiert diese Zeile mit; der maschinenlesbare
 > Vertrag liegt seit Kurzem unter `contract/` im Mutterprojekt, die Änderungen
 > stehen je Version in `contract/CHANGELOG.md`.
@@ -114,6 +115,7 @@ Idempotenz: reiner Lesepfad, keine Nebenwirkung
 | `sort` | enum | `updated` (Default) \| `created` \| `title` \| `kind` \| `link:<dimension>` |
 | `archived` | `"1"` | sonst nur nicht-archivierte |
 | `limit` | int | Default 50, Max 200. 0, negativ oder Text → Default, **kein 400** |
+| `offset` | int | ab `api 8`; ein älterer Server ignoriert ihn und liefert wieder die erste Seite |
 
 Antwort `200`: Array, angeheftete zuerst, dann nach `sort`.
 
@@ -145,9 +147,11 @@ nach **500 Treffern** abschneidet — und zwar *bevor* `kind`, `tag`, `sort` und
 Query deshalb keine Aussage über den Bestand. Die Erweiterung muss ein solches
 Ergebnis als **unvollständig** kennzeichnen und darf es nie als „nicht
 vorhanden“ zeigen. Dasselbe gilt, wenn eine Antwort genau `limit` Zeilen lang
-ist. Der Wert steht als `RESEARCH_LIST.FTS_PREFILTER_CAP` in
+ist und nicht weitergeblättert wurde. Der Wert steht als `RESEARCH_LIST.FTS_PREFILTER_CAP` in
 [src/shared/limits.js](src/shared/limits.js), die Auswertung in
-[src/shared/duplicates.js](src/shared/duplicates.js).
+[src/shared/duplicates.js](src/shared/duplicates.js), das Blättern mit `offset`
+(ab `api 8`, höchstens `MAX_PAGES` Seiten) in
+[src/background/duplicate-check.js](src/background/duplicate-check.js).
 
 **Dublettenprüfung geht über die URL, nicht über `q`.** Verglichen wird gegen
 `urls[].url` und `source` der Antwort. Beide Seiten laufen durch
@@ -176,7 +180,7 @@ Aus dem Abgleich vom 2026-08-01. Alle waren **clientseitig** zu beheben; keine
 davon verlangte eine Serveränderung.
 
 **Es ist derzeit keine offen** — die Punkte 1–7 am 2026-08-01, die Punkte 8 und
-9 am 2026-08-02, die Punkte 10–12 am 2026-11-07. Die Liste bleibt trotzdem stehen: jeder Punkt hinterlässt eine
+9 am 2026-08-02, die Punkte 10–12 am 2026-11-07, die Punkte 13–19 am 2026-12-26. Die Liste bleibt trotzdem stehen: jeder Punkt hinterlässt eine
 Regel, an die sich der nächste Abgleich halten soll. Sie ist eine Regelsammlung,
 keine Aufgabenliste. Wer eine neue Abweichung findet, hängt sie hier an.
 
@@ -192,11 +196,11 @@ keine Aufgabenliste. Wer eine neue Abweichung findet, hängt sie hier an.
 3. ~~**ACL-Codes.**~~ *Erledigt.* `NO_BOOK_ACCESS`, `INSUFFICIENT_ROLE` und
    `INVALID_BOOK_ID` sind abgebildet, `BOOK_NOT_FOUND` und `BOOK_ACCESS_DENIED`
    sind weg. `INSUFFICIENT_ROLE` nennt Ist- und Soll-Rolle aus `detail`, in
-   festgelegter Platzhalter-Reihenfolge (`SUBSTITUTION_FIELDS` in
+   festgelegter Platzhalter-Reihenfolge (`fields` in `ERROR_CODES`,
    [errors.js](src/shared/errors.js)) — sonst hinge die Meldung an der
    Schlüsselreihenfolge des JSON.
 4. ~~**`/capture`-Payload ist unvollständig.**~~ *Erledigt.* `buildCapturePayload`
-   ([capture-runner.js](src/background/capture-runner.js)) überträgt alle Felder
+   ([payloads.js](src/shared/payloads.js)) überträgt alle Felder
    der Vertragstabelle; ein Test vergleicht sie Feld für Feld gegen
    `buildSourcePayload`, damit der bessere Weg nicht wieder das schlechtere
    Ergebnis liefert.
@@ -225,7 +229,7 @@ keine Aufgabenliste. Wer eine neue Abweichung findet, hängt sie hier an.
    sieht. Umgestellt sind die kanonische Adresse gegen die Seiten-URL
    ([intent.js](src/shared/intent.js)) und die Entdopplung von `urls[]` vor dem
    Senden (`buildResearchPayload` in
-   [capture-runner.js](src/background/capture-runner.js)); `sameResource` ist
+   [payloads.js](src/shared/payloads.js)); `sameResource` ist
    ersatzlos entfernt, weil es genau diese Falle war. „Warteschlangen-Dubletten"
    und „Doppelklick-Schutz" standen hier zu Unrecht: beides entscheidet der
    Server (`GET /sources/by-url`, Idempotenzfenster), der Client vergleicht dort
@@ -248,8 +252,8 @@ keine Aufgabenliste. Wer eine neue Abweichung findet, hängt sie hier an.
     gekürzt und damit auf eine andere Seite zeigen lassen. Jetzt prüft
     `validateUrls` ([limits.js](src/shared/limits.js)) vorher und lehnt sichtbar
     ab (`validation_url_too_long`); `clamp*Payload` fasst Adressen nicht mehr an.
-    `POST /sources` kennt **keine** Längengrenze für `url` — die Prüfung steckt
-    deshalb nicht in `validateSourcePayload`, sondern läuft für `/capture` eigens.
+    Seit Server v7.3.0 gilt die Grenze auch für `url` von `POST /sources`; die
+    Prüfung steckt deshalb auch in `validateSourcePayload`.
     **Regel:** „der Server kürzt still" gilt nur für die Felder, für die es im
     Vertrag steht. Für jedes andere Feld ist eine Kürzung eine Erfindung.
 11. ~~**`409 DUPLICATE_URL` auf dem Fallback-Pfad war nicht abgebildet.**~~
@@ -270,6 +274,45 @@ keine Aufgabenliste. Wer eine neue Abweichung findet, hängt sie hier an.
     nachhinken; [test/errors.test.js](test/errors.test.js) führt ihn getrennt
     unter `LEGACY_CODES`. `EMPTY` zählt wie der Server nur `urls[]` bzw. `url`
     als Adresse, nicht das Freitextfeld `source`.
+13. ~~**`/capture` verwirft Kennungen still.**~~ *Erledigt.* Seit Server v7.3.0
+    lässt `POST /capture` eine ISBN mit falscher Prüfziffer, einen DOI in
+    falscher Form und einen Werktitel, der nur eine Webadresse ist, weg und
+    antwortet trotzdem mit Erfolg. `validateSourcePayload` prüft sie vorher
+    ([identifiers.js](src/shared/identifiers.js)); was der Server dennoch
+    verwirft, landet als `identifiersDropped` in der Quittung. Geerntete
+    Werktitel, die nur eine Adresse sind, fallen schon beim Auslesen weg — sonst
+    scheiterte ein Auftrag an einem Wert, den niemand eingetippt hat. **Regel:**
+    „2xx" heißt nicht „alles gespeichert"; die Antwort wird gegen das Gesendete
+    gehalten.
+14. ~~**`POST /sources` prüft Kennungen streng.**~~ *Erledigt.* `INVALID_ISBN`
+    und `INVALID_DOI` kommen nicht mehr nur vom Lookup, `CONTAINER_TITLE_URL`
+    ist neu; alle drei sind abgebildet und endgültig.
+15. ~~**Doppeltes Fundstück nach verlorener Antwort.**~~ *Erledigt.* Auf dem
+    Fallback-Pfad bekam die Wiederholung `409 DUPLICATE_URL` auf das eigene
+    Fundstück, und Punkt 11 sandte mit `allow_duplicate` nach. `POST /research`
+    trägt jetzt die Auftrags-ID als `Idempotency-Key` (`api 8`), den der Server
+    vor der Dublette prüft. Gegen ältere Server bleibt das Restrisiko.
+16. ~~**2xx ohne JSON galt als gespeichert.**~~ *Erledigt.* Die Anmeldeseite eines
+    Proxys antwortet mit `200` und HTML; der Client buchte das als Erfolg und
+    warf den Auftrag aus der Warteschlange. Jetzt ist jede 2xx-Antwort ohne JSON
+    oder ohne die erwartete ID `CLIENT_UNEXPECTED_RESPONSE` (wiederholbar), und
+    das Zeitlimit deckt auch den Körper. **Regel:** gespeichert ist erst, was eine
+    ID des Servers belegt.
+17. ~~**`/capture` verlor `urls[]`, der lange Weg die Seite selbst.**~~ *Erledigt.*
+    `POST /research` trägt die Seiten-URL jetzt als ersten Eintrag in `urls[]`;
+    `source` ist nur Freitext. An `POST /capture` gibt es `urls[]` und
+    `Idempotency-Key` erst ab `api 21` (Stand 2026-12-26 im Mutterprojekt weder
+    committet noch ausgeliefert). Die Fähigkeit `captureUrls` wird mit einem
+    falschen Typ ohne Inhalt geprobt: `INVALID_FIELD` heißt ja, `EMPTY` nein,
+    angelegt wird nie etwas. **Regel:** ein Feld, das ältere Server *still*
+    übersehen, braucht einen Beweis vor dem ersten echten Senden.
+18. ~~**Eigener `citekey` bei vorhandener Quelle still verworfen.**~~ *Erledigt.*
+    Der Server ändert den Schlüssel einer bestehenden Quelle nicht;
+    `citekeyNotApplied` steht jetzt in der Quittung.
+19. ~~**Dublettenprüfung endete bei 200 Einträgen.**~~ *Erledigt.* Sie blättert mit
+    `offset`. Ein Server vor `api 8` liefert zweimal dieselbe Seite; ohne neue ID
+    bleibt der Befund „unvollständig". **Regel:** ein ignorierter Parameter sieht
+    aus wie ein Erfolg — am Inhalt prüfen, nicht am Status.
 
 ### `POST /capture` und der `citekey` — geklärt
 
@@ -283,7 +326,7 @@ gleichzeitiger Anfragen ab. Der Fehlercode ist also richtig und der Body
 vollständig.
 
 Damit ist `unifiedCaptureFits()` in
-[capture-runner.js](src/background/capture-runner.js) kein Provisorium mehr,
+[payloads.js](src/shared/payloads.js) kein Provisorium mehr,
 sondern die dauerhaft richtige Regel: liegt ein `citekey` vor, geht der Auftrag
 über den Fallback-Pfad, wo `POST /sources` ihn annimmt. Ein Request mehr, und
 das bleibt so. Kein Prompt ans Mutterprojekt nötig.
@@ -293,13 +336,14 @@ das bleibt so. Kein Prompt ans Mutterprojekt nötig.
 Erlaubt, aber ungenutzt: `GET /research/tags`, `GET /sources`,
 `GET /sources/{pool,stats}`. `GET /research` ist seit dem 2026-08-01 in Gebrauch.
 
-Geprüft und **stimmig** (Stand `api 6`): Titel 300, Text 20 000, `source`
+Geprüft und **stimmig** (Stand `api 18`): Titel 300, Text 20 000, `source`
 1 000, Tags 60/20, URLs 2 000 (abgewiesen, nicht gekürzt)/20, URL-Label 300,
 Anhang-Dateiname 200, JSON-Body von `/capture` 256 kB, Bild 12 MB, PDF 25 MB,
 die zwölf `csl_type`-Werte, `401 NOT_LOGGED_IN`, `409 CITEKEY_TAKEN`,
 `409 DUPLICATE_URL`, `limit` 50/200, FTS-Vorfilter 500.
 
-Bewusst **nicht** übernommen: `issued_date` (genaues Erscheinungsdatum) in
+Bewusst **nicht** übernommen: `view=board` an `GET /research` ist dem
+`capture`-Token verboten. `issued_date` (genaues Erscheinungsdatum) in
 `POST /capture` und `POST /sources` ist optional; der Client schickt weiter nur
 `year`. Wer es nachzieht, sendet `YYYY[-MM[-DD]]` — Unlesbares beantwortet der
 Server mit `400 INVALID_VALUE` (`field: 'issued_date'`). Ebenso
@@ -387,6 +431,7 @@ Bitte zusätzlich:
 Der Client-Teil im Anschluss gehört in
 [src/background/api-client.js](src/background/api-client.js) (Requests),
 [src/background/capture-runner.js](src/background/capture-runner.js) (Ablauf),
+[src/shared/payloads.js](src/shared/payloads.js) (Request-Körper),
 [src/shared/limits.js](src/shared/limits.js) (gespiegelte Grenzen) und
 [src/shared/errors.js](src/shared/errors.js) (Fehlercode → Text), mit einem Test in
 [test/integration.test.js](test/integration.test.js) gegen den Mock-Server
@@ -400,7 +445,16 @@ Der Client-Teil im Anschluss gehört in
   [src/content/extract-meta.js](src/content/extract-meta.js) ist frei von
   `chrome`-APIs und deshalb direkt testbar.
   [src/background/service-worker.js](src/background/service-worker.js) ist die
-  einzige Datei, die Chrome-Ereignisse verdrahtet.
+  einzige Datei, die Chrome-Ereignisse verdrahtet; Abläufe liegen in eigenen
+  Modulen, die ihre Übergänge nach Chrome hereingereicht bekommen
+  ([queue-runner.js](src/background/queue-runner.js),
+  [duplicate-check.js](src/background/duplicate-check.js)).
+- **Eine Liste je Sache.** Quellenfelder: `SOURCE_FIELDS`
+  ([source-schema.js](src/shared/source-schema.js)). Fehlercodes samt Text,
+  Wiederholbarkeit und Platzhaltern: `ERROR_CODES`
+  ([errors.js](src/shared/errors.js)). Fähigkeiten: `CAPABILITY_NAMES`
+  ([config.js](src/shared/config.js)). Wer etwas ergänzt, ergänzt es dort; Tests
+  verlangen den Rest (Eingabefeld, Übersetzung, Vertragscode).
 - **Alle Netzwerkanfragen laufen im Service Worker.** Nur er ist durch die
   Host-Berechtigung von CORS befreit; derselbe Request aus einem Content-Script
   scheitert.
@@ -420,7 +474,7 @@ Der Client-Teil im Anschluss gehört in
   [test/i18n.test.js](test/i18n.test.js) erzwingt das.
 - **Wortlauttreue:** ein markiertes Zitat wird nie beschnitten oder normalisiert,
   sondern im Grenzfall sichtbar abgelehnt.
-- Getroffene Annahmen zum Vertrag stehen im README unter *Getroffene Annahmen* und
+- Getroffene Annahmen zum Vertrag stehen in [docs/vertrag-annahmen.md](docs/vertrag-annahmen.md) und
   sind je mit einem Test festgenagelt; ändert der Server sie, gilt die Prompt-Regel.
 
 ---

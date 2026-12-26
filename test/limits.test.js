@@ -271,20 +271,15 @@ describe('validateUrls', () => {
     );
   });
 
-  it('steckt in validateResearchPayload, nicht in validateSourcePayload', () => {
-    // `POST /sources` kennt keine Laengengrenze fuer `url` — dort wuerde die
-    // Pruefung eine erfundene Grenze durchsetzen.
+  it('steckt in validateResearchPayload und validateSourcePayload', () => {
+    // Seit Server v7.3.0 weist auch `POST /sources` eine zu lange `url` ab.
     const long = `https://example.org/${'a'.repeat(2100)}`;
-    assert.ok(
-      keys(validateResearchPayload({ book_id: 1, title: 'T', urls: [{ url: long }] })).includes(
-        'validation_url_too_long',
-      ),
-    );
-    assert.ok(
-      !keys(validateSourcePayload({ csl_type: 'website', title: 'T', url: long })).includes(
-        'validation_url_too_long',
-      ),
-    );
+    for (const problems of [
+      validateResearchPayload({ book_id: 1, title: 'T', urls: [{ url: long }] }),
+      validateSourcePayload({ csl_type: 'website', title: 'T', url: long }),
+    ]) {
+      assert.deepEqual(keys(problems), ['validation_url_too_long']);
+    }
   });
 });
 

@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { formatPeople, formatPerson, parsePeople, parsePerson } from '../src/shared/people.js';
+import { formatPeople, formatPerson, parsePeople, parsePeopleField, parsePerson } from '../src/shared/people.js';
 
 describe('parsePerson: sichere Faelle', () => {
   it('Nachname, Vorname', () => {
@@ -224,5 +224,33 @@ describe('JSON-LD-Verweise', () => {
 
   it('macht aus einem unaufgeloesten @id-Verweis keinen Namen', () => {
     assert.deepEqual(parsePeople({ '@type': 'Person', '@id': 'https://blog.example.com/#/schema/person/4711' }), []);
+  });
+});
+
+describe('Namen, die an Heuristiken scheiterten', () => {
+  it('ein Komma schlaegt Artikel und Organisationswoerter', () => {
+    assert.deepEqual(parsePeople('Le Guin, Ursula K.'), [{ family: 'Le Guin', given: 'Ursula K.' }]);
+    assert.deepEqual(parsePeople('Press, William H.'), [{ family: 'Press', given: 'William H.' }]);
+    assert.deepEqual(parsePeople('Harvard University, Cambridge'), [{ literal: 'Harvard University, Cambridge' }]);
+  });
+
+  it('vier ganze Namen sind vier Personen, keine zwei Paare', () => {
+    assert.deepEqual(
+      parsePeople('Anna Berg, Tom Stein, Eva Kurz, Max Lang').map((person) => person.family),
+      ['Berg', 'Stein', 'Kurz', 'Lang'],
+    );
+  });
+
+  it('eine Firma mit „&" als strukturierter Name bleibt ganz', () => {
+    assert.deepEqual(parsePeople([{ '@type': 'Organization', name: 'Smith & Wesson' }]), [{ literal: 'Smith & Wesson' }]);
+  });
+
+  it('parsePeopleField behaelt unberuehrte Angaben und liest nur Neues', () => {
+    const known = [{ literal: 'Ernst & Young' }, { family: 'Berg', given: 'Anna' }];
+    assert.deepEqual(parsePeopleField(formatPeople(known), known), known);
+    assert.deepEqual(parsePeopleField(`${formatPeople(known)}; Tom Stein`, known), [
+      ...known,
+      { family: 'Stein', given: 'Tom' },
+    ]);
   });
 });

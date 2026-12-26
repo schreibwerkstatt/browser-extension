@@ -221,6 +221,28 @@ export function createQueue({ load, save, now = () => Date.now(), random = Math.
   }
 
   /**
+   * Setzt alle Auftraege, auf die `matches` zutrifft, wieder an den Anfang.
+   * Was gerade laeuft oder im Undo-Fenster steht, bleibt unberuehrt.
+   *
+   * @param {(job: import('../shared/config.js').CaptureJob) => boolean} [matches]
+   * @returns {Promise<number>} Anzahl
+   */
+  async function retryAll(matches = () => true) {
+    return transaction((jobs) => {
+      let count = 0;
+      for (const job of jobs) {
+        if (job.state !== JOB_STATE.FAILED && job.state !== JOB_STATE.PENDING) continue;
+        if (!matches(job)) continue;
+        job.state = JOB_STATE.PENDING;
+        job.runAfter = now();
+        job.attempts = 0;
+        count += 1;
+      }
+      return count;
+    });
+  }
+
+  /**
    * Zieht einen Auftrag im Undo-Fenster zurueck.
    * @param {string} id
    * @returns {Promise<boolean>} false, wenn das Fenster schon zu war
@@ -269,5 +291,5 @@ export function createQueue({ load, save, now = () => Date.now(), random = Math.
     };
   }
 
-  return { list, add, due, claim, update, complete, discard, fail, retryNow, undo, nextWakeAt, counts };
+  return { list, add, due, claim, update, complete, discard, fail, retryNow, retryAll, undo, nextWakeAt, counts };
 }

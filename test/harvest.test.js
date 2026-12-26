@@ -539,8 +539,22 @@ describe('DOI aus dem Fliesstext', () => {
     const meta = harvestMetadata(doc, { url, now: FIXED_NOW });
     assert.equal(meta.doi, '10.5555/abc-123.4');
     assert.equal(meta.provenance.doi, 'fallback');
-    // Mit DOI, aber ohne ISBN: Zeitschriftenartikel.
-    assert.equal(meta.cslType, 'article');
+    // Ein DOI im Fliesstext gehoert oft zu einem ZITIERTEN Werk — ueber die Seite
+    // selbst sagt er nichts.
+    assert.equal(meta.cslType, 'website');
+  });
+});
+
+describe('PDF-Verweis', () => {
+  it('`citation_fulltext_html_url` ist eine Webseite und wird nicht als PDF angeboten', () => {
+    const url = 'https://press.example.org/a';
+    const make = (name) =>
+      new JSDOM(`<title>T</title><meta name="${name}" content="/voll">`, { url }).window.document;
+    assert.ok(!harvestMetadata(make('citation_fulltext_html_url'), { url, now: FIXED_NOW }).pdfUrl);
+    assert.equal(
+      harvestMetadata(make('citation_pdf_url'), { url, now: FIXED_NOW }).pdfUrl,
+      'https://press.example.org/voll',
+    );
   });
 });
 
@@ -744,3 +758,22 @@ describe('DOI und ISBN nur aus sichtbarem Text', () => {
   });
 });
 
+
+describe('Werktitel, der nur eine Webadresse ist', () => {
+  const harvest = (head) =>
+    harvestMetadata(
+      new JSDOM(`<html><head><title>Beitrag</title>${head}</head><body><h1>Beitrag</h1></body></html>`, {
+        url: 'https://example.org/beitrag',
+      }).window.document,
+      { url: 'https://example.org/beitrag' },
+    );
+
+  it('wird nicht uebernommen — der Server naehme ihn nicht an', () => {
+    assert.equal(harvest('<meta name="dc.source" content="https://example.org/#website">').containerTitle, 'example.org'); // Rueckfall: Hostname
+    assert.equal(harvest('<meta property="og:site_name" content="https://example.org">').containerTitle, '');
+  });
+
+  it('ein richtiger Name bleibt', () => {
+    assert.equal(harvest('<meta name="dc.source" content="Flusskunde">').containerTitle, 'Flusskunde');
+  });
+});

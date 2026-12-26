@@ -173,6 +173,9 @@
   "err_invalid_isbn": {
     "message": "Diese ISBN ist nicht lesbar."
   },
+  "err_container_title_url": {
+    "message": "Als Werktitel steht nur eine Webadresse. Der Name der Website oder des Werks gehört dorthin, die Adresse ins URL-Feld."
+  },
   "err_lookup_not_found": {
     "message": "Das Verzeichnis kennt diese Kennung nicht. Die Angaben bleiben so, wie sie sind."
   },
@@ -202,6 +205,9 @@
   },
   "err_client_server_changed": {
     "message": "Dieser Eintrag wurde für einen anderen Server erfasst und wird nicht an den aktuellen gesendet. Verwerfen oder den alten Server wieder eintragen."
+  },
+  "err_client_unexpected_response": {
+    "message": "Die Antwort kam nicht von der Schreibwerkstatt – vermutlich von einer Anmeldeseite oder einem Proxy davor. Es gilt nichts als gespeichert."
   },
   "err_client_token_required": {
     "message": "Für einen neuen Server bitte auch ein neues Geräte-Token eintragen — das bisherige gehört zum alten Server."
@@ -292,6 +298,15 @@
   },
   "validation_year_invalid": {
     "message": "Bitte eine vierstellige Jahreszahl eingeben."
+  },
+  "validation_isbn_invalid": {
+    "message": "Diese ISBN stimmt nicht: Länge oder Prüfziffer passen nicht. Bitte korrigieren oder das Feld leeren."
+  },
+  "validation_doi_invalid": {
+    "message": "Dieser DOI stimmt nicht: er beginnt mit 10. und enthält einen Schrägstrich, z. B. 10.1234/abc. Bitte korrigieren oder das Feld leeren."
+  },
+  "validation_container_title_url": {
+    "message": "Als Werktitel steht nur eine Webadresse. Bitte den Namen eintragen oder das Feld leeren."
   },
   "validation_image_too_large": {
     "message": "Das Bild darf höchstens $1 MB haben, es sind $2 MB."
@@ -458,6 +473,9 @@
   "popup_authors_placeholder": {
     "message": "Nachname, Vorname; Nachname, Vorname"
   },
+  "popup_editors": {
+    "message": "Herausgeber:innen"
+  },
   "popup_author_literal": {
     "message": "$1 (nicht zerlegt)"
   },
@@ -535,6 +553,9 @@
   },
   "popup_duplicate_scope_missing": {
     "message": "Dublettenprüfung nicht möglich: dem Gerätetoken fehlt die Leseberechtigung (DEVICE_SCOPE_FORBIDDEN)."
+  },
+  "popup_duplicate_failed": {
+    "message": "Dublettenprüfung unvollständig: $1"
   },
   "popup_submit": {
     "message": "Senden"
@@ -629,17 +650,26 @@
   "options_token_format": {
     "message": "Erwartet wird ein Token, das mit swd_ beginnt."
   },
+  "options_clear_token_confirm": {
+    "message": "Das gespeicherte Token löschen? Wartende Einträge bleiben erhalten und werden gesendet, sobald ein neues Token eingetragen ist."
+  },
   "options_show_token": {
     "message": "Zeigen"
   },
   "options_hide_token": {
     "message": "Verbergen"
   },
+  "options_clear_token": {
+    "message": "Token löschen"
+  },
   "options_save": {
     "message": "Speichern"
   },
   "options_saved": {
     "message": "Gespeichert"
+  },
+  "options_token_cleared": {
+    "message": "Token gelöscht."
   },
   "options_grant": {
     "message": "Zugriff auf diesen Host erlauben"
@@ -784,6 +814,18 @@
   },
   "notice_citekey_dropped": {
     "message": "Der Zitierschlüssel „$1“ war schon vergeben — der Server hat einen eigenen gewählt."
+  },
+  "notice_citekey_not_applied": {
+    "message": "Die Quelle war schon in der Bibliothek und behält ihren Zitierschlüssel — „$1“ wurde nicht übernommen."
+  },
+  "notice_isbn_dropped": {
+    "message": "Die ISBN hat der Server nicht übernommen — die Quelle steht ohne sie da."
+  },
+  "notice_doi_dropped": {
+    "message": "Den DOI hat der Server nicht übernommen — die Quelle steht ohne ihn da."
+  },
+  "notice_container_title_dropped": {
+    "message": "Den Werktitel hat der Server nicht übernommen — die Quelle steht ohne ihn da."
   },
   "notice_quote_approximate": {
     "message": "Das Zitat stammt aus einem eingebetteten Rahmen oder einer gesperrten Seite: Zeilenumbrüche und mehrfache Leerzeichen sind verloren gegangen. Bitte den Wortlaut in der Web-App prüfen."

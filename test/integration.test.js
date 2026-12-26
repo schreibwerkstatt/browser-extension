@@ -10,13 +10,7 @@ import { after, before, describe, it } from 'node:test';
 
 import { clientVersion, createApiClient, describeDevice } from '../src/background/api-client.js';
 import { probeCapabilities, probeResearchList } from '../src/background/capabilities.js';
-import {
-  buildResearchPayload,
-  buildSourcePayload,
-  runCaptureJob,
-  toBase64,
-  toBinary,
-} from '../src/background/capture-runner.js';
+import { runCaptureJob, toBase64, toBinary } from '../src/background/capture-runner.js';
 import { createQueue } from '../src/background/queue.js';
 import { startMockServer } from './helpers/mock-server.js';
 import { JOB_STATE } from '../src/shared/config.js';
@@ -24,6 +18,7 @@ import { LIMITS } from '../src/shared/limits.js';
 import { summarizeDuplicates } from '../src/shared/duplicates.js';
 import { describeError, isRetryable, isScopeError, messageKeyForError } from '../src/shared/errors.js';
 import { incompleteNotices } from '../src/shared/outcome.js';
+import { buildResearchPayload, buildSourcePayload } from '../src/shared/payloads.js';
 
 const CLIENT_INFO = { platform: 'chrome', device: 'Chrome 131 / Linux', version: '0.1.0' };
 
@@ -272,6 +267,7 @@ describe('Faehigkeits-Erkennung', () => {
       const { api } = makeClient(server);
       assert.deepEqual(await probeCapabilities(api), {
         capture: false,
+        captureUrls: null,
         byUrl: false,
         researchList: false,
         researchScopeMissing: false,
@@ -290,6 +286,7 @@ describe('Faehigkeits-Erkennung', () => {
       // alle drei heissen „Route ist da".
       assert.deepEqual(await probeCapabilities(api), {
         capture: true,
+        captureUrls: null,
         byUrl: true,
         researchList: true,
         researchScopeMissing: false,
@@ -317,6 +314,7 @@ describe('Faehigkeits-Erkennung', () => {
       const { api } = makeClient(server, { token: 'swd_falsch' });
       assert.deepEqual(await probeCapabilities(api), {
         capture: null,
+        captureUrls: null,
         byUrl: null,
         researchList: null,
         researchScopeMissing: false,
@@ -349,7 +347,12 @@ describe('Erfassung: Fallback-Pfad (ohne /capture)', () => {
     assert.equal(call.body.kind, 'quote');
     assert.equal(call.body.source, 'https://press.example.org/articles/jfs-2019-0417');
     assert.deepEqual(call.body.tags, ['eis', 'fluss']);
+    // Die Seite selbst gehoert in `urls[]`: `source` ist Freitext, kein Verweis.
     assert.deepEqual(call.body.urls, [
+      {
+        url: 'https://press.example.org/articles/jfs-2019-0417',
+        label: 'Sediment transport under partial ice cover',
+      },
       { url: 'https://press.example.org/articles/jfs-2019-0417/pdf', label: 'PDF' },
     ]);
     assert.ok(job.progress.researchItemId);
@@ -381,6 +384,7 @@ describe('Erfassung: Fallback-Pfad (ohne /capture)', () => {
         mode: 'both',
         url: 'https://press.example.org/articles/beides',
         normalizedUrl: 'https://press.example.org/articles/beides',
+        source: { ...baseIntent().source, url: 'https://press.example.org/articles/beides' },
         urls: [],
       }),
       'job_both',
@@ -605,11 +609,11 @@ describe('Erfassung: Fallback-Pfad (ohne /capture)', () => {
 
 describe('Erfassung: /capture-Pfad', () => {
   it('nutzt einen einzigen Request, wenn der Endpunkt da ist', async () => {
-    const server = await startMockServer({ hasCapture: true, hasByUrl: true });
+    const server = await startMockServer({ hasCapture: true, hasCaptureUrls: true, hasByUrl: true });
     try {
       const { api } = makeClient(server);
       const job = makeJob(baseIntent({ mode: 'both' }));
-      await runCaptureJob(job, { api, capabilities: { capture: true, byUrl: true } });
+      await runCaptureJob(job, { api, capabilities: { capture: true, captureUrls: true, byUrl: true } });
 
       assert.equal(server.calls('POST /capture').length, 1);
       assert.equal(server.calls('POST /research').length, 0);
@@ -628,7 +632,7 @@ describe('Erfassung: /capture-Pfad', () => {
     // `website`, und `editors`, `publisher`, `place`, `isbn`, `note` fielen weg.
     // Ein Buch mit ISBN verlor auf dem Ein-Request-Pfad also Angaben, die der
     // Fallback-Pfad vollstaendig uebertrug.
-    const server = await startMockServer({ hasCapture: true });
+    const server = await startMockServer({ hasCapture: true, hasCaptureUrls: true });
     try {
       const { api } = makeClient(server);
       const intent = baseIntent({ mode: 'both' });
@@ -643,7 +647,7 @@ describe('Erfassung: /capture-Pfad', () => {
       };
       await runCaptureJob(makeJob(intent, 'job_voll'), {
         api,
-        capabilities: { capture: true, byUrl: false },
+        capabilities: { capture: true, captureUrls: true, byUrl: false },
       });
 
       const body = server.calls('POST /capture').at(-1).body;
@@ -688,6 +692,7 @@ describe('Erfassung: /capture-Pfad', () => {
     const { payload } = buildResearchPayload(intent);
 
     assert.deepEqual(payload.urls, [
+      { url: intent.source.url, label: intent.title },
       // Der Wortlaut, nicht die normalisierte Form.
       { url: 'https://example.org/a/b/', label: 'canonical' },
       { url: 'https://example.org/a/b.pdf', label: 'PDF' },
@@ -696,11 +701,11 @@ describe('Erfassung: /capture-Pfad', () => {
   });
 
   it('liest die Antwortflags: neu angelegt', async () => {
-    const server = await startMockServer({ hasCapture: true });
+    const server = await startMockServer({ hasCapture: true, hasCaptureUrls: true });
     try {
       const { api } = makeClient(server);
       const job = makeJob(baseIntent({ mode: 'both' }), 'job_neu');
-      await runCaptureJob(job, { api, capabilities: { capture: true, byUrl: false } });
+      await runCaptureJob(job, { api, capabilities: { capture: true, captureUrls: true, byUrl: false } });
 
       assert.equal(job.progress.researchCreated, true);
       assert.equal(job.progress.sourceCreated, true);
@@ -714,10 +719,10 @@ describe('Erfassung: /capture-Pfad', () => {
     // Ohne diese Flags gibt es keine Grundlage fuer die Auskunft, dass der
     // Server eine vorhandene Quelle wiederverwendet hat. Der Client protokollierte
     // stattdessen `result.created` — ein Feld, das der Vertrag nicht kennt.
-    const server = await startMockServer({ hasCapture: true });
+    const server = await startMockServer({ hasCapture: true, hasCaptureUrls: true });
     try {
       const { api } = makeClient(server);
-      const caps = { capture: true, byUrl: false };
+      const caps = { capture: true, captureUrls: true, byUrl: false };
 
       const first = makeJob(baseIntent({ mode: 'both' }), 'job_erst');
       await runCaptureJob(first, { api, capabilities: caps });
@@ -740,10 +745,10 @@ describe('Erfassung: /capture-Pfad', () => {
   });
 
   it('dieselbe Quelle in einem ANDEREN Buch wird verknuepft, nicht neu angelegt', async () => {
-    const server = await startMockServer({ hasCapture: true });
+    const server = await startMockServer({ hasCapture: true, hasCaptureUrls: true });
     try {
       const { api } = makeClient(server);
-      const caps = { capture: true, byUrl: false };
+      const caps = { capture: true, captureUrls: true, byUrl: false };
 
       const first = makeJob(baseIntent({ mode: 'source' }), 'job_buch1');
       await runCaptureJob(first, { api, capabilities: caps });
@@ -765,14 +770,14 @@ describe('Erfassung: /capture-Pfad', () => {
     // (geklaert am 2026-08-02). Ihn mitzuschicken waere ein erfundenes Feld,
     // ihn wegzulassen stiller Datenverlust. Also dauerhaft den Weg nehmen,
     // der ihn uebertraegt — das ist kein Provisorium.
-    const server = await startMockServer({ hasCapture: true });
+    const server = await startMockServer({ hasCapture: true, hasCaptureUrls: true });
     try {
       const { api } = makeClient(server);
       const intent = baseIntent({ mode: 'source' });
       intent.source = { ...intent.source, citekey: 'halvorsen2019' };
       const job = makeJob(intent, 'job_citekey_capture');
 
-      await runCaptureJob(job, { api, capabilities: { capture: true, byUrl: false } });
+      await runCaptureJob(job, { api, capabilities: { capture: true, captureUrls: true, byUrl: false } });
 
       assert.equal(server.calls('POST /capture').length, 0, '/capture wuerde den citekey verlieren');
       assert.equal(server.calls('POST /sources').at(-1).body.citekey, 'halvorsen2019');
@@ -783,14 +788,14 @@ describe('Erfassung: /capture-Pfad', () => {
   });
 
   it('kuerzt die Payload auf die Serverlimits, bevor sie hinausgeht', async () => {
-    const server = await startMockServer({ hasCapture: true });
+    const server = await startMockServer({ hasCapture: true, hasCaptureUrls: true });
     try {
       const { api } = makeClient(server);
       const intent = baseIntent({ mode: 'research', kind: 'link', title: 'T'.repeat(400) });
       intent.body = 'B'.repeat(LIMITS.BODY_MAX + 500);
       await runCaptureJob(makeJob(intent, 'job_lang_capture'), {
         api,
-        capabilities: { capture: true, byUrl: false },
+        capabilities: { capture: true, captureUrls: true, byUrl: false },
       });
 
       const body = server.calls('POST /capture').at(-1).body;
@@ -804,14 +809,14 @@ describe('Erfassung: /capture-Pfad', () => {
   });
 
   it('ein Zitat ueber dem Limit wird abgelehnt, nicht heimlich gekuerzt', async () => {
-    const server = await startMockServer({ hasCapture: true });
+    const server = await startMockServer({ hasCapture: true, hasCaptureUrls: true });
     try {
       const { api } = makeClient(server);
       const intent = baseIntent({ mode: 'research', kind: 'quote' });
       intent.body = 'Z'.repeat(LIMITS.BODY_MAX + 1);
       const job = makeJob(intent, 'job_zitat_lang');
 
-      await assert.rejects(() => runCaptureJob(job, { api, capabilities: { capture: true, byUrl: false } }), {
+      await assert.rejects(() => runCaptureJob(job, { api, capabilities: { capture: true, captureUrls: true, byUrl: false } }), {
         code: 'CLIENT_VALIDATION_FAILED',
       });
       // Nichts gesendet: der Wortlaut haette dabei Schaden genommen.
@@ -824,15 +829,15 @@ describe('Erfassung: /capture-Pfad', () => {
 
   it('mode=source: eine zu lange `url` wird auch hier vorher abgelehnt', async () => {
     // `validateResearchPayload` laeuft im Quellen-Modus nicht — die Adress-
-    // pruefung muss trotzdem greifen, denn `/capture` weist sie ab (api 6).
-    const server = await startMockServer({ hasCapture: true });
+    // pruefung kommt hier aus `validateSourcePayload`.
+    const server = await startMockServer({ hasCapture: true, hasCaptureUrls: true });
     try {
       const { api } = makeClient(server);
       const intent = baseIntent({ mode: 'source' });
       intent.source = { ...intent.source, url: `https://press.example.org/${'a'.repeat(2100)}` };
       const job = makeJob(intent, 'job_quelle_lang');
 
-      await assert.rejects(() => runCaptureJob(job, { api, capabilities: { capture: true, byUrl: false } }), {
+      await assert.rejects(() => runCaptureJob(job, { api, capabilities: { capture: true, captureUrls: true, byUrl: false } }), {
         code: 'CLIENT_VALIDATION_FAILED',
       });
       assert.equal(server.calls('POST /capture').length, 0);
@@ -844,7 +849,7 @@ describe('Erfassung: /capture-Pfad', () => {
   it('der Mock spiegelt api 6: /capture weist eine zu lange URL mit INVALID_URL ab', async () => {
     // Gegenprobe, dass die Attrappe den Vertrag kennt — sonst waere der Test
     // darueber wertlos.
-    const server = await startMockServer({ hasCapture: true });
+    const server = await startMockServer({ hasCapture: true, hasCaptureUrls: true });
     try {
       const { api } = makeClient(server);
       await assert.rejects(
@@ -871,7 +876,7 @@ describe('Erfassung: /capture-Pfad', () => {
       // Die Faehigkeit ist faelschlich als vorhanden gemeldet.
       await runCaptureJob(job, {
         api,
-        capabilities: { capture: true, byUrl: false },
+        capabilities: { capture: true, captureUrls: true, byUrl: false },
         onCapabilityMissing: (name) => missing.push(name),
       });
 
@@ -880,6 +885,61 @@ describe('Erfassung: /capture-Pfad', () => {
       assert.equal(server.calls('POST /sources').length, 1);
       assert.ok(job.progress.researchItemId);
       assert.ok(job.progress.sourceId);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('schickt weitere Verweise als `urls[]` mit, sobald der Server das Feld kennt', async () => {
+    const server = await startMockServer({ hasCapture: true, hasCaptureUrls: true });
+    try {
+      const { api } = makeClient(server);
+      const job = makeJob(baseIntent(), 'job_verweise');
+      await runCaptureJob(job, { api, capabilities: { capture: true, captureUrls: true, byUrl: false } });
+      assert.deepEqual(server.calls('POST /capture')[0].body.urls, baseIntent().urls);
+      assert.deepEqual(
+        server.state.researchItems.get(job.progress.researchItemId).urls.map((entry) => entry.url),
+        [baseIntent().url, baseIntent().urls[0].url],
+      );
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('nimmt sonst den langen Weg — ein aelterer Server liesse die Verweise wortlos weg', async () => {
+    const server = await startMockServer({ hasCapture: true, hasCaptureUrls: false });
+    try {
+      const { api } = makeClient(server);
+      const job = makeJob(baseIntent(), 'job_alt');
+      await runCaptureJob(job, { api, capabilities: { capture: true, captureUrls: false, byUrl: false } });
+      assert.equal(server.calls('POST /capture').length, 0);
+      assert.equal(server.state.researchItems.get(job.progress.researchItemId).urls.length, 2);
+
+      // Ohne weitere Verweise bleibt es beim einen Request.
+      const plain = makeJob(baseIntent({ urls: [], title: 'Anderer Fund' }), 'job_schlicht');
+      await runCaptureJob(plain, { api, capabilities: { capture: true, captureUrls: false, byUrl: false } });
+      assert.equal(server.calls('POST /capture').length, 1);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it('eine verlorene /capture-Antwort legt mit Schluessel nichts doppelt an', async () => {
+    const server = await startMockServer({ hasCapture: true, hasCaptureUrls: true });
+    try {
+      const { api } = makeClient(server);
+      const job = makeJob(baseIntent(), 'job_verloren');
+      const context = { api, capabilities: { capture: true, captureUrls: true, byUrl: false } };
+      server.state.loseResponseOf = 'POST /capture';
+      await assert.rejects(runCaptureJob(job, context), (error) => isRetryable(/** @type {any} */ (error)));
+      // Nach dem Zehn-Minuten-Fenster hilft nur noch der Schluessel.
+      server.state.researchFingerprints.clear();
+      await runCaptureJob(job, context);
+      assert.equal(server.state.researchItems.size, 1);
+      assert.deepEqual(
+        server.calls('POST /capture').map((entry) => entry.headers['idempotency-key']),
+        ['job_verloren', 'job_verloren'],
+      );
     } finally {
       await server.close();
     }
@@ -1344,5 +1404,109 @@ describe('Hilfsfunktionen', () => {
         'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
     });
     assert.equal(value, 'Chrome 131 / X11');
+  });
+});
+
+describe('Kennungen und Idempotenz (Server v7.3.0, api 8)', () => {
+  const withSource = (fields, overrides = {}) => {
+    const intent = baseIntent({ mode: 'source', ...overrides });
+    intent.source = { ...intent.source, ...fields };
+    return intent;
+  };
+
+  /** @param {any} options @param {(server: any, api: any) => Promise<void>} run */
+  async function withServer(options, run) {
+    const server = await startMockServer(options);
+    try {
+      await run(server, makeClient(server).api);
+    } finally {
+      await server.close();
+    }
+  }
+
+  it('eine falsche Kennung wird auf beiden Wegen vor dem Senden abgelehnt', async () => {
+    for (const hasCapture of [true, false]) {
+      await withServer({ hasCapture }, async (server, api) => {
+        for (const [fields, rule] of /** @type {any[]} */ ([
+          [{ isbn: '978-3-16-148410-1' }, 'validation_isbn_invalid'],
+          [{ doi: 'abc' }, 'validation_doi_invalid'],
+          [{ container_title: 'https://example.org/#website' }, 'validation_container_title_url'],
+        ])) {
+          await assert.rejects(
+            runCaptureJob(makeJob(withSource(fields)), { api, capabilities: { capture: hasCapture, byUrl: false } }),
+            (error) => /** @type {any} */ (error).params.rule === rule,
+          );
+        }
+        assert.equal(server.log.length, 0);
+      });
+    }
+  });
+
+  it('meldet eine Kennung, die /capture trotzdem still verworfen hat', async () => {
+    await withServer({ hasCapture: true }, async (_server, api) => {
+      // Der Server ist strenger als die Vorpruefung: er laesst die DOI weg.
+      const strict = {
+        ...api,
+        capture: async (payload) => {
+          const result = await api.capture(payload);
+          return { ...result, source: { ...result.source, doi: null } };
+        },
+      };
+      const job = makeJob(withSource({}));
+      await runCaptureJob(job, { api: strict, capabilities: { capture: true, byUrl: false } });
+      assert.deepEqual(incompleteNotices(job.progress), [{ key: 'notice_doi_dropped', substitutions: [] }]);
+
+      // Gegenprobe: dieselbe Quelle wiederverwendet — kein Verlust.
+      const again = makeJob(withSource({}));
+      await runCaptureJob(again, { api: strict, capabilities: { capture: true, byUrl: false } });
+      assert.equal(again.progress.sourceCreated, false);
+      assert.deepEqual(incompleteNotices(again.progress), []);
+    });
+  });
+
+  it('gueltige Kennungen bleiben unvermerkt', async () => {
+    await withServer({ hasCapture: true }, async (_server, api) => {
+      const job = makeJob(withSource({ isbn: '978-3-16-148410-0' }));
+      await runCaptureJob(job, { api, capabilities: { capture: true, byUrl: false } });
+      assert.deepEqual(incompleteNotices(job.progress), []);
+    });
+  });
+
+  it('der Mock spiegelt den Vertrag: /sources lehnt ab, /capture laesst weg', async () => {
+    await withServer({ hasCapture: true }, async (_server, api) => {
+      const bad = { title: 'T', csl_type: 'book', url: 'https://example.org/a' };
+      for (const [fields, code] of /** @type {any[]} */ ([
+        [{ isbn: '1020304050' }, 'INVALID_ISBN'],
+        [{ doi: 'abc' }, 'INVALID_DOI'],
+        [{ url: `https://example.org/${'a'.repeat(2100)}` }, 'INVALID_URL'],
+        [{ container_title: 'https://example.org/' }, 'CONTAINER_TITLE_URL'],
+      ])) {
+        await assert.rejects(api.createSource({ ...bad, ...fields }), { code });
+      }
+      const result = await api.capture({ ...bad, book_id: 1, mode: 'source', isbn: '1020304050' });
+      assert.equal(result.source.isbn, null);
+    });
+  });
+
+  it('verlorene Antwort auf POST /research: die Wiederholung legt nichts doppelt an', async () => {
+    for (const [hasIdempotency, expected] of /** @type {any[]} */ ([[true, 1], [false, 2]])) {
+      // Ohne Schluessel (aelterer Server) entsteht das Doppel weiterhin — die
+      // zweite Zeile belegt, dass der Test das Problem ueberhaupt nachstellt.
+      await withServer({ hasIdempotency }, async (server, api) => {
+        const job = makeJob(baseIntent(), 'job_verloren');
+        const ctx = { api, capabilities: { capture: false, byUrl: false } };
+        server.state.loseResponseOf = 'POST /research';
+        await assert.rejects(runCaptureJob(job, ctx), (error) => isRetryable(/** @type {any} */ (error)));
+        await runCaptureJob(job, ctx);
+        assert.equal(server.state.researchItems.size, expected);
+        assert.ok(job.progress.researchItemId);
+      });
+    }
+  });
+
+  it('jeder Auftrag aus der Warteschlange hat einen Schluessel, den der Server annimmt', async () => {
+    const queue = createQueue({ load: async () => [], save: async () => {}, random: () => 0 });
+    const job = await queue.add(/** @type {any} */ (baseIntent()));
+    assert.match(job.id, /^[A-Za-z0-9_-]{8,100}$/);
   });
 });

@@ -15,13 +15,29 @@
  */
 
 import {
+  JOB_STATE,
   STORAGE_KEYS,
   TOKEN_PREFIX,
   TOKEN_STATE,
+  canWriteToBook,
 } from '../shared/config.js';
 import { ApiError } from '../shared/errors.js';
 import { MSG } from '../shared/messages.js';
-import { fileNameFromUrl, normalizeServerUrl, toOriginPattern } from '../shared/url.js';
+import { fileNameFromUrl, normalizeServerUrl } from '../shared/url.js';
+
+/**
+ * Fehler, die mit neuen Zugangsdaten verschwinden koennen — so, wie sie als
+ * `lastError.code` am Auftrag stehen.
+ */
+const CREDENTIAL_ERRORS = new Set([
+  'NOT_LOGGED_IN',
+  'LOGIN_REQ',
+  'HTTP_401',
+  'DEVICE_SCOPE_FORBIDDEN',
+  'NO_TOKEN_CONFIGURED',
+  'NO_SERVER_CONFIGURED',
+  'CLIENT_SERVER_CHANGED',
+]);
 
 /**
  * @typedef {object} HandlerCtx
@@ -32,7 +48,6 @@ import { fileNameFromUrl, normalizeServerUrl, toOriginPattern } from '../shared/
  * @property {() => Promise<void>} processQueue
  * @property {() => Promise<void>} scheduleNextWake
  * @property {(allowProbe?: boolean) => Promise<object>} resolveCapabilities
- * @property {(name: 'capture'|'byUrl'|'researchList') => void} markCapabilityMissing
  * @property {(capabilities: object, message: object) => Promise<object>} checkSourceDuplicate
  * @property {(capabilities: object, message: object) => Promise<object>} checkResearchDuplicate
  * @property {(force?: boolean) => Promise<Array<Record<string, any>>>} fetchBooks
@@ -46,7 +61,7 @@ import { fileNameFromUrl, normalizeServerUrl, toOriginPattern } from '../shared/
  * @property {(job: object, delayMs: number) => Promise<void>} showUndoNotification
  * @property {(serverUrl: string) => Promise<boolean|null>} [hasHostPermission]
  * @property {() => string} extensionVersion
- * @property {(api: any) => Promise<object>} probeCapabilities
+ * @property {(api: any, options?: {bookId?: number|string|null}) => Promise<object>} probeCapabilities
  */
 
 /**
@@ -91,13 +106,17 @@ export function createHandlers(ctx) {
 
     async [MSG.TEST_CONNECTION]() {
       const books = await ctx.fetchBooks(true);
-      const detected = await ctx.probeCapabilities(ctx.api);
+      // Der Test prueft auch das Schreibrecht: erst entlasten, dann proben. Fehlt
+      // der Scope, setzt die Probe die Warnung sofort wieder.
+      await ctx.store.setTokenState(TOKEN_STATE.VALID);
+      const detected = await ctx.probeCapabilities(ctx.api, { bookId: books.find(canWriteToBook)?.id });
       const capabilities = await ctx.store.saveDetectedCapabilities(detected);
       return { books, capabilities, tokenState: await ctx.store.getTokenState() };
     },
 
     async [MSG.CHECK_DUPLICATE](message) {
       const capabilities = await ctx.resolveCapabilities(true);
+      // Beide Pruefungen melden Fehler als Befund, keine reisst die andere mit.
       const [source, research] = await Promise.all([
         ctx.checkSourceDuplicate(capabilities, message),
         ctx.checkResearchDuplicate(capabilities, message),
@@ -182,6 +201,8 @@ export function createHandlers(ctx) {
     },
 
     async [MSG.FLUSH_QUEUE]() {
+      // „Jetzt alle wiederholen" meint auch die endgueltig gescheiterten.
+      await ctx.queue.retryAll();
       await ctx.processQueue();
       return { counts: await ctx.queue.counts() };
     },
@@ -233,18 +254,28 @@ export function createHandlers(ctx) {
         [STORAGE_KEYS.BOOKS_FETCHED_AT]: 0,
         // Die Buch-ID des alten Servers bezeichnet auf dem neuen ein anderes
         // (oder fremdes) Buch — ein Zitat per Kontextmenue landete dort.
-        ...(originChanged ? { [STORAGE_KEYS.DEFAULT_BOOK_ID]: null } : {}),
+        ...(previous.serverUrl && previous.serverUrl !== serverUrl ? { [STORAGE_KEYS.DEFAULT_BOOK_ID]: null } : {}),
       });
       // Sauberer Reset statt `saveDetectedCapabilities({ capture: null, ... })`,
       // denn `pick` liest `null` als „keine Aussage" und wuerde die Befunde
       // des vorigen Servers stehen lassen.
       await ctx.store.resetDetectedCapabilities();
+      // Was nur am Token oder am Server scheiterte, kann jetzt gelingen.
+      const released = await ctx.queue.retryAll(
+        (job) =>
+          job.state === JOB_STATE.FAILED &&
+          CREDENTIAL_ERRORS.has(job.lastError?.code || '') &&
+          (!job.serverUrl || job.serverUrl === serverUrl),
+      );
+      if (released) await ctx.scheduleNextWake();
       await ctx.refreshBadge();
-      return {
-        serverUrl,
-        originPattern: toOriginPattern(serverUrl),
-        tokenLooksValid: token.startsWith(TOKEN_PREFIX),
-      };
+      return { serverUrl, tokenLooksValid: token.startsWith(TOKEN_PREFIX) };
+    },
+
+    async [MSG.CLEAR_TOKEN]() {
+      await ctx.store.writeState({ [STORAGE_KEYS.TOKEN]: '', [STORAGE_KEYS.TOKEN_STATE]: TOKEN_STATE.UNKNOWN });
+      await ctx.refreshBadge();
+      return { hasToken: false };
     },
 
     async [MSG.SAVE_SETTINGS](message) {

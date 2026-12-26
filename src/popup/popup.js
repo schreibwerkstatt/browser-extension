@@ -9,22 +9,15 @@
 import { canWriteToBook, TOKEN_STATE } from '../shared/config.js';
 import { describeError } from '../shared/errors.js';
 import { intentFromHarvest, mergeLookup } from '../shared/intent.js';
-import {
-  CSL_TYPES,
-  LIMITS,
-  RESEARCH_LIST,
-  clampResearchPayload,
-  clampSourcePayload,
-  validateResearchPayload,
-  validateSourcePayload,
-} from '../shared/limits.js';
+import { CSL_TYPES, LIMITS, RESEARCH_LIST } from '../shared/limits.js';
 import { MSG } from '../shared/messages.js';
 import { createBookOption, el, errorText, showNotice, showUiError } from '../shared/notice.js';
 import { incompleteText } from '../shared/outcome.js';
-import { formatPeople, parsePeople } from '../shared/people.js';
+import { intentTruncations, validateIntent } from '../shared/payloads.js';
 import { hostLabel, normalizeUrl } from '../shared/url.js';
 import { applyI18n, t } from '../ui/chrome-i18n.js';
 import { send } from '../ui/messaging.js';
+import { createSourceForm, readIntent as readForm, readMode } from './form.js';
 
 const ui = {
   loading: el('loading'),
@@ -55,20 +48,13 @@ const ui = {
 
   sourceFields: el('source-fields'),
   cslType: el('csl-type'),
-  year: el('year'),
   authors: el('authors'),
   authorsParsed: el('authors-parsed'),
-  containerTitle: el('container-title'),
-  publisher: el('publisher'),
-  place: el('place'),
-  doi: el('doi'),
-  isbn: el('isbn'),
+  editors: el('editors'),
+  editorsParsed: el('editors-parsed'),
   lookup: el('lookup'),
   lookupStatus: el('lookup-status'),
   sourceUrl: el('source-url'),
-  accessedAt: el('accessed-at'),
-  citekey: el('citekey'),
-  note: el('note'),
 
   attachScreenshot: el('attach-screenshot'),
   attachPdfRow: el('attach-pdf-row'),
@@ -80,6 +66,8 @@ const ui = {
   submit: el('submit'),
   cancel: el('cancel'),
 };
+
+const sourceForm = createSourceForm(document);
 
 /** @type {{state: any, harvested: any, tab: any, intent: any}} */
 const context = { state: null, harvested: null, tab: null, intent: null };
@@ -225,22 +213,9 @@ function prefill() {
   }
 
   ui.kind.value = intent.kind;
-  ui.title.value = intent.title;
   ui.body.value = intent.body;
   ui.tags.value = '';
-
-  ui.cslType.value = intent.source.csl_type;
-  ui.year.value = intent.source.year ? String(intent.source.year) : '';
-  ui.authors.value = formatPeople(intent.source.authors);
-  ui.containerTitle.value = intent.source.container_title;
-  ui.publisher.value = intent.source.publisher;
-  ui.place.value = intent.source.place;
-  ui.doi.value = intent.source.doi;
-  ui.isbn.value = intent.source.isbn;
-  ui.sourceUrl.value = intent.source.url;
-  ui.accessedAt.value = intent.source.accessed_at;
-  ui.citekey.value = '';
-  ui.note.value = '';
+  sourceForm.write({ ...intent.source, title: intent.title });
 
   const harvested = context.harvested;
 
@@ -276,7 +251,7 @@ function prefill() {
 
   showProvenance(harvested.meta.provenance, harvested.meta.bylineHint);
   updateCounters();
-  updateAuthorsPreview();
+  updatePeoplePreviews();
   updateModeVisibility();
 }
 
@@ -319,7 +294,8 @@ function wireEvents() {
     scheduleDuplicateCheck();
   });
   ui.kind.addEventListener('change', updateClampHint);
-  ui.authors.addEventListener('input', updateAuthorsPreview);
+  ui.authors.addEventListener('input', updatePeoplePreviews);
+  ui.editors.addEventListener('input', updatePeoplePreviews);
   ui.book.addEventListener('change', () => void checkDuplicate());
 
   for (const radio of document.querySelectorAll('input[name="mode"]')) {
@@ -356,8 +332,16 @@ function updateModeVisibility() {
 }
 
 function currentMode() {
-  const checked = /** @type {HTMLInputElement|null} */ (document.querySelector('input[name="mode"]:checked'));
-  return checked ? checked.value : 'research';
+  return readMode(document);
+}
+
+function readIntent() {
+  return readForm(document, sourceForm, {
+    books: context.state?.books,
+    harvested: context.harvested,
+    tab: context.tab,
+    urls: context.intent?.urls,
+  });
 }
 
 function updateCounters() {
@@ -383,41 +367,8 @@ const CLAMP_LABELS = {
  * anzeigt, meldet „gespeichert" ueber einen Text, den so niemand gespeichert
  * hat. Gerechnet wird mit denselben Funktionen, die spaeter wirklich kuerzen.
  */
-function clampPreview() {
-  const mode = currentMode();
-  const verbatimBody = ui.kind.value === 'quote';
-  /** @type {import('../shared/limits.js').Truncation[]} */
-  const truncations = [];
-
-  if (mode !== 'source') {
-    truncations.push(
-      ...clampResearchPayload(
-        {
-          title: ui.title.value,
-          body: ui.body.value,
-          source: normalizeUrl(ui.sourceUrl.value) || '',
-          tags: readTags(),
-          urls: context.intent ? context.intent.urls : [],
-        },
-        { verbatimBody },
-      ).truncations,
-    );
-  }
-
-  if (mode !== 'research') {
-    const seen = new Set(truncations.map((entry) => `${entry.field}:${entry.max}`));
-    truncations.push(
-      ...clampSourcePayload({ title: ui.title.value, url: ui.sourceUrl.value }).truncations.filter(
-        (entry) => !seen.has(`${entry.field}:${entry.max}`),
-      ),
-    );
-  }
-
-  return truncations;
-}
-
 function updateClampHint() {
-  const truncations = clampPreview();
+  const truncations = intentTruncations(readIntent());
   if (!truncations.length) {
     ui.clampHint.hidden = true;
     return;
@@ -433,14 +384,6 @@ function updateClampHint() {
   ui.clampHint.hidden = false;
 }
 
-/** @returns {string[]} */
-function readTags() {
-  return ui.tags.value
-    .split(',')
-    .map((tag) => tag.trim())
-    .filter(Boolean);
-}
-
 /**
  * @param {HTMLElement} node
  * @param {number} value
@@ -451,20 +394,21 @@ function setCounter(node, value, max) {
   node.classList.toggle('counter--over', value > max);
 }
 
-function updateAuthorsPreview() {
-  const people = parsePeople(ui.authors.value);
-  if (!people.length) {
-    ui.authorsParsed.textContent = '';
-    return;
-  }
-  const rendered = people
+function updatePeoplePreviews() {
+  ui.authorsParsed.textContent = peoplePreview('authors');
+  ui.editorsParsed.textContent = peoplePreview('editors');
+}
+
+/** @param {string} field */
+function peoplePreview(field) {
+  return sourceForm
+    .people(field)
     .map((person) =>
       person.literal
         ? t('popup_author_literal', [person.literal])
-        : `${person.family}, ${person.given}`,
+        : [person.family, person.given].filter(Boolean).join(', '),
     )
     .join(' · ');
-  ui.authorsParsed.textContent = rendered;
 }
 
 // ---------------------------------------------------------------------------
@@ -545,7 +489,14 @@ function renderDuplicate(source, research) {
     ui.duplicateIncomplete.hidden = false;
     return;
   }
-  if (research.supported && !research.complete) {
+  const failed = research.error || (currentMode() !== 'research' ? source.error : null);
+  if (failed) {
+    ui.duplicateIncomplete.textContent = t('popup_duplicate_failed', [failed.text]);
+    ui.duplicateIncomplete.hidden = false;
+    return;
+  }
+  // Ein Treffer ist eine fertige Antwort, auch wenn nicht alles gelesen wurde.
+  if (research.supported && !research.complete && !research.found) {
     ui.duplicateIncomplete.textContent =
       research.truncatedBy === 'fts'
         ? t('popup_duplicate_incomplete_fts', [String(RESEARCH_LIST.FTS_PREFILTER_CAP)])
@@ -560,26 +511,17 @@ async function runLookup() {
   ui.lookupStatus.hidden = false;
 
   try {
-    const doi = ui.doi.value.trim();
-    const isbn = ui.isbn.value.trim();
+    const { doi, isbn } = sourceForm.read();
     const result = await send(MSG.LOOKUP_METADATA, doi ? { doi } : { isbn });
 
-    const { draft, changed } = mergeLookup(readSourceDraft(), result);
+    const { draft, changed } = mergeLookup(sourceForm.read(), result);
     if (!changed.length) {
       ui.lookupStatus.textContent = t('popup_lookup_nothing_new');
       return;
     }
 
-    ui.cslType.value = draft.csl_type;
-    ui.title.value = draft.title || ui.title.value;
-    ui.authors.value = formatPeople(draft.authors);
-    ui.containerTitle.value = draft.container_title || '';
-    ui.publisher.value = draft.publisher || '';
-    ui.place.value = draft.place || '';
-    ui.year.value = draft.year ? String(draft.year) : '';
-    ui.doi.value = draft.doi || '';
-    ui.isbn.value = draft.isbn || '';
-    updateAuthorsPreview();
+    sourceForm.write(draft);
+    updatePeoplePreviews();
     updateCounters();
 
     ui.lookupStatus.textContent = t('popup_lookup_applied', [String(changed.length)]);
@@ -594,49 +536,6 @@ async function runLookup() {
 // Absenden
 // ---------------------------------------------------------------------------
 
-/** @returns {import('../shared/config.js').SourceDraft} */
-function readSourceDraft() {
-  return {
-    csl_type: ui.cslType.value,
-    title: ui.title.value.trim(),
-    authors: parsePeople(ui.authors.value),
-    editors: [],
-    container_title: ui.containerTitle.value.trim(),
-    publisher: ui.publisher.value.trim(),
-    place: ui.place.value.trim(),
-    year: ui.year.value.trim() ? Number(ui.year.value.trim()) : null,
-    url: ui.sourceUrl.value.trim(),
-    doi: ui.doi.value.trim(),
-    isbn: ui.isbn.value.trim(),
-    accessed_at: ui.accessedAt.value,
-    note: ui.note.value.trim(),
-    citekey: ui.citekey.value.trim(),
-  };
-}
-
-function readIntent() {
-  const bookId = ui.book.value ? Number(ui.book.value) : null;
-  const book = (context.state.books || []).find((entry) => String(entry.id) === String(bookId));
-  const url = context.harvested ? context.harvested.meta.url : context.tab?.url || '';
-  const normalized = normalizeUrl(ui.sourceUrl.value) || (context.harvested && context.harvested.meta.normalizedUrl) || url;
-
-  return {
-    mode: currentMode(),
-    bookId,
-    bookName: book ? book.name : '',
-    url,
-    normalizedUrl: normalized,
-    kind: ui.kind.value,
-    title: ui.title.value.trim(),
-    // Wortlaut so lassen, wie er im Feld steht — kein Trim innerhalb des Zitats.
-    body: ui.body.value,
-    tags: readTags(),
-    urls: context.intent ? context.intent.urls : [],
-    source: readSourceDraft(),
-    attachments: {},
-  };
-}
-
 async function submit() {
   hideMessages();
 
@@ -650,27 +549,7 @@ async function submit() {
   // Clientseitig gegen die Serverlimits pruefen, damit kein 400 zurueckkommt.
   // Was der Server still kuerzt, steht hier NICHT — das meldet `clampHint`
   // vorab und `clamp*Payload` fuehrt es beim Senden aus.
-  /** @type {import('../shared/limits.js').ValidationProblem[]} */
-  const problems = [];
-  if (intent.mode !== 'source') {
-    problems.push(
-      ...validateResearchPayload(
-        {
-          book_id: intent.bookId,
-          kind: intent.kind,
-          title: intent.title,
-          body: intent.body,
-          source: intent.normalizedUrl,
-          urls: intent.urls,
-        },
-        // Ein markiertes Zitat wird abgelehnt, nicht beschnitten.
-        { verbatimBody: intent.kind === 'quote' },
-      ),
-    );
-  }
-  if (intent.mode !== 'research') {
-    problems.push(...validateSourcePayload({ ...intent.source, url: intent.source.url || intent.normalizedUrl }));
-  }
+  const problems = validateIntent(intent);
 
   if (problems.length) {
     const first = problems[0];
@@ -680,6 +559,7 @@ async function submit() {
 
   ui.submit.disabled = true;
   ui.submit.textContent = t('popup_sending');
+  let done = false;
 
   try {
     /** @type {Record<string, any>} */
@@ -701,6 +581,7 @@ async function submit() {
     }
 
     if (result.done) {
+      done = true;
       showNotice(ui.formSuccess, successText(intent, result.outcome), 'success');
       // Steht ein Vorbehalt in der Quittung, muss er lesbar sein — eine
       // Meldung, die nach 1,4 s wegfliegt, ist keine Auskunft.
@@ -717,7 +598,9 @@ async function submit() {
   } catch (error) {
     showError(error);
   } finally {
-    ui.submit.disabled = false;
+    // Nach dem Erfolg bleibt der Knopf gesperrt: bis das Popup sich schliesst,
+    // vergehen Sekunden, und ein zweiter Klick waere ein zweiter Auftrag.
+    ui.submit.disabled = done;
     ui.submit.textContent = t('popup_submit');
   }
 }

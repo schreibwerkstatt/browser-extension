@@ -81,9 +81,11 @@ export function matchesForUrl(items, url) {
  * @param {unknown} input.url zu pruefende Seiten-URL
  * @param {unknown} [input.limit] `limit`, das mitgeschickt wurde
  * @param {boolean} [input.usedQuery] wurde `q` benutzt?
+ * @param {boolean|null} [input.exhausted] weiss der Aufrufer, ob er alles gelesen
+ *   hat (Blaettern)? Dann gilt das statt der Schaetzung ueber `limit`.
  * @returns {DuplicateReport}
  */
-export function summarizeDuplicates({ items, url, limit = null, usedQuery = false }) {
+export function summarizeDuplicates({ items, url, limit = null, usedQuery = false, exhausted = null }) {
   const list = Array.isArray(items) ? items : [];
   const matches = matchesForUrl(list, url);
 
@@ -96,7 +98,8 @@ export function summarizeDuplicates({ items, url, limit = null, usedQuery = fals
 
   /** @type {'limit'|'fts'|null} */
   let truncatedBy = null;
-  if (list.length >= effectiveLimit) truncatedBy = 'limit';
+  if (exhausted === false) truncatedBy = 'limit';
+  else if (exhausted === null && list.length >= effectiveLimit) truncatedBy = 'limit';
   else if (usedQuery && list.length >= RESEARCH_LIST.FTS_PREFILTER_CAP) truncatedBy = 'fts';
   // Mit `q` kann der Vorfilter auch dann geschnitten haben, wenn am Ende
   // weniger Zeilen ankommen: Filter und Sortierung greifen erst danach.

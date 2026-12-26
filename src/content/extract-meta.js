@@ -21,6 +21,7 @@
  * Das Popup zeigt das an, damit sichtbar ist, was belegt und was geraten ist.
  */
 
+import { isBareUrlTitle } from '../shared/identifiers.js';
 import { formatPerson, parsePeople } from '../shared/people.js';
 import {
   clampLine,
@@ -350,6 +351,16 @@ function containerName(value) {
 }
 
 /**
+ * Werktitel aus Metadaten. `dc.source` und `isPartOf` tragen oft nur eine
+ * Adresse; die ist kein Titel, und der Server nimmt sie dort nicht an.
+ * @param {any} value
+ */
+function workName(value) {
+  const line = clampLine(value);
+  return isBareUrlTitle(line) ? '' : line;
+}
+
+/**
  * Personen aus Metadaten, ohne das, was dort oft statt eines Namens steht:
  * Profil-URL (`article:author` bei Facebook-Konventionen), Handle
  * (`twitter:creator` = "@redaktion"), E-Mail-Adresse. `parsePeople` behaelt
@@ -539,7 +550,7 @@ export function harvestMetadata(doc, options = {}) {
   fields.editors.set('citation', harvestPeople(all(index, ['citation_editor'])));
   fields.containerTitle.set(
     'citation',
-    clampLine(
+    workName(
       first(index, [
         'citation_journal_title',
         'citation_conference_title',
@@ -557,7 +568,7 @@ export function harvestMetadata(doc, options = {}) {
   );
   fields.doi.set('citation', extractDoi(first(index, ['citation_doi']) || ''));
   fields.isbn.set('citation', extractIsbn(first(index, ['citation_isbn']) || ''));
-  fields.pdfUrl.set('citation', resolveUrl(first(index, ['citation_pdf_url', 'citation_fulltext_html_url']), baseUrl));
+  fields.pdfUrl.set('citation', resolveUrl(first(index, ['citation_pdf_url']), baseUrl));
 
   // ---------------------------------------------------------------- 2. JSON-LD
   fields.title.set('jsonld', clampLine(completeTitle(collapseWhitespace(article.headline || article.name || ''), heading)));
@@ -565,7 +576,7 @@ export function harvestMetadata(doc, options = {}) {
   fields.editors.set('jsonld', harvestPeople(article.editor ?? null));
   fields.date.set('jsonld', normalizeDate(article.datePublished || article.dateCreated || article.dateModified || ''));
   fields.publisher.set('jsonld', clampLine(schemaName(article.publisher)));
-  fields.containerTitle.set('jsonld', clampLine(containerName(article.isPartOf) || containerName(article.publication)));
+  fields.containerTitle.set('jsonld', workName(containerName(article.isPartOf) || containerName(article.publication)));
   fields.siteName.set('jsonld', clampLine(website ? schemaName(website) : ''));
   fields.description.set('jsonld', collapseWhitespace(article.description || ''));
   fields.isbn.set('jsonld', extractIsbn(String(article.isbn || '')));
@@ -587,7 +598,7 @@ export function harvestMetadata(doc, options = {}) {
   );
   fields.date.set('dublincore', normalizeDate(first(index, ['dc.date', 'dcterms.date', 'dcterms.issued', 'dc.date.issued'])));
   fields.publisher.set('dublincore', clampLine(first(index, ['dc.publisher', 'dcterms.publisher'])));
-  fields.containerTitle.set('dublincore', clampLine(first(index, ['dc.source', 'dcterms.ispartof'])));
+  fields.containerTitle.set('dublincore', workName(first(index, ['dc.source', 'dcterms.ispartof'])));
   fields.description.set('dublincore', collapseWhitespace(first(index, ['dc.description', 'dcterms.abstract']) || ''));
   fields.lang.set('dublincore', first(index, ['dc.language', 'dcterms.language']));
   fields.isbn.set('dublincore', extractIsbn(first(index, ['dc.identifier', 'dcterms.identifier']) || ''));
@@ -679,7 +690,16 @@ export function harvestMetadata(doc, options = {}) {
   const canonicalUrl = take('canonicalUrl', '');
 
   const effectiveUrl = canonicalUrl || baseUrl;
-  const cslType = guessCslType({ doi, isbn, containerTitle, jsonLdTypes: typesOf(article) });
+  // Eine Kennung aus dem Fliesstext gehoert oft einem ANDEREN Werk (Rezension,
+  // Literaturliste). Sie fuellt das Feld, bestimmt aber nicht den Typ der Seite.
+  const declared = (/** @type {'doi'|'isbn'} */ name, /** @type {string} */ value) =>
+    provenance[name] === 'fallback' ? '' : value;
+  const cslType = guessCslType({
+    doi: declared('doi', doi),
+    isbn: declared('isbn', isbn),
+    containerTitle,
+    jsonLdTypes: typesOf(article),
+  });
 
   let pdfSameOrigin = false;
   if (pdfUrl) {
@@ -697,7 +717,7 @@ export function harvestMetadata(doc, options = {}) {
     title,
     siteName,
     // Bei Zeitschriften ist der Container das Journal, bei Webseiten die Site.
-    containerTitle: containerTitle || (cslType === 'website' ? siteName : ''),
+    containerTitle: containerTitle || (cslType === 'website' ? workName(siteName) : ''),
     publisher,
     place: '',
     authors,

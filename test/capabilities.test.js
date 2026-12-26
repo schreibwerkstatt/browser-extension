@@ -7,7 +7,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { verdictFromError } from '../src/background/capabilities.js';
+import { createApiClient } from '../src/background/api-client.js';
+import { probeCaptureUrls, verdictFromError } from '../src/background/capabilities.js';
+import { startMockServer } from './helpers/mock-server.js';
 
 describe('verdictFromError', () => {
   it('404/405 OHNE error_code heisst „Route fehlt"', () => {
@@ -51,5 +53,41 @@ describe('verdictFromError', () => {
   it('kein Fehlerobjekt ist keine Aussage', () => {
     assert.equal(verdictFromError(null), null);
     assert.equal(verdictFromError(undefined), null);
+  });
+});
+
+describe('probeCaptureUrls', () => {
+  /** @param {any} options @param {any} [bookId] */
+  async function probe(options, bookId = 1) {
+    const server = await startMockServer(options);
+    try {
+      const api = createApiClient({
+        getConfig: () => ({ serverUrl: server.url, token: 'swd_gueltig' }),
+        getClientInfo: () => ({ platform: 'chrome', device: 'Test', version: '0' }),
+      });
+      const verdict = await probeCaptureUrls(api, bookId);
+      // Der Punkt der ganzen Konstruktion: gefragt wird, angelegt wird nichts.
+      assert.equal(server.state.researchItems.size + server.state.sources.size, 0);
+      return { verdict, requests: server.log.length };
+    } finally {
+      await server.close();
+    }
+  }
+
+  it('erkennt das Feld am INVALID_FIELD', async () => {
+    assert.equal((await probe({ hasCapture: true, hasCaptureUrls: true })).verdict, true);
+  });
+
+  it('ein aelterer Server uebersieht das Feld und meldet EMPTY', async () => {
+    assert.equal((await probe({ hasCapture: true, hasCaptureUrls: false })).verdict, false);
+  });
+
+  it('ohne /capture gibt es auch das Feld nicht', async () => {
+    assert.equal((await probe({ hasCapture: false })).verdict, false);
+  });
+
+  it('ohne Schreibrecht oder ohne Buch bleibt es unbekannt', async () => {
+    assert.equal((await probe({ hasCapture: true, hasCaptureUrls: true }, 3)).verdict, null);
+    assert.deepEqual(await probe({ hasCapture: true, hasCaptureUrls: true }, null), { verdict: null, requests: 0 });
   });
 });

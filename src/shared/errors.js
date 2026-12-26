@@ -49,7 +49,15 @@ export class ApiError extends Error {
 }
 
 /**
- * **Die** Fehlercode-Map: `error_code` des Servers -> i18n-Schluessel.
+ * **Die** Fehlercode-Tabelle: alles, was der Client ueber einen Code weiss.
+ *
+ *  - `key`       i18n-Schluessel der Meldung.
+ *  - `terminal`  Wiederholen ist sinnlos: dieselbe Anfrage bekommt dieselbe
+ *                Antwort, der Nutzer muss handeln.
+ *  - `retry`     Wiederholen lohnt sich, obwohl der HTTP-Status es nicht sagt.
+ *  - `fields`    Platzhalter der Meldung in der Reihenfolge des Textes. Ohne
+ *                Angabe gilt die Schluesselreihenfolge des JSON — die ist bei
+ *                mehreren Werten Zufall.
  *
  * Sie deckt den dokumentierten Vertrag vollstaendig ab (Mutterprojekt,
  * `docs/clients.md`, Abschnitt „Dritter Client"). Alle Meldungen kommen von
@@ -60,10 +68,11 @@ export class ApiError extends Error {
  * fuellt: sie fallen auf `err_unmapped_code` und nennen sich selbst, damit der
  * naechste Abgleich sie findet statt sie zu erraten.
  */
-export const ERROR_MESSAGE_KEYS = Object.freeze({
+/** @type {Readonly<Record<string, {key: string, terminal?: boolean, retry?: boolean, fields?: readonly string[]}>>} */
+const ERROR_CODES = Object.freeze({
   // ----------------------------------------------------- Auth und Berechtigung
   /** Token fehlt, unbekannt, widerrufen, abgelaufen — oder Konto gesperrt. */
-  NOT_LOGGED_IN: 'err_not_logged_in',
+  NOT_LOGGED_IN: { key: 'err_not_logged_in', terminal: true },
   /**
    * ALTLAST, kein Vertragscode mehr: so antworteten die `/research`-Routen
    * aelterer Server. Heute kommt die 401 dort aus dem Buch-Guard, und zwar als
@@ -71,15 +80,15 @@ export const ERROR_MESSAGE_KEYS = Object.freeze({
    * Bleibt stehen, weil selbst gehostete Instanzen nicht im Gleichschritt
    * aktualisiert werden.
    */
-  LOGIN_REQ: 'err_not_logged_in',
+  LOGIN_REQ: { key: 'err_not_logged_in', terminal: true },
   /**
    * Methode+Pfad stehen nicht in der Allowlist DIESES Tokens. Aussage ueber das
    * Token, nicht ueber das Buch — das Gate sitzt vor der Route, es wurde nichts
    * gelesen und nichts geschrieben.
    */
-  DEVICE_SCOPE_FORBIDDEN: 'err_device_scope_forbidden',
+  DEVICE_SCOPE_FORBIDDEN: { key: 'err_device_scope_forbidden', terminal: true },
   /** Festes Demo-Token; mit einem capture-Token gar nicht erreichbar. */
-  DEMO_TOKEN_FIXED: 'err_demo_token_fixed',
+  DEMO_TOKEN_FIXED: { key: 'err_demo_token_fixed', terminal: true },
 
   // ------------------------------------------------------------- Buchzugriff
   /**
@@ -87,97 +96,112 @@ export const ERROR_MESSAGE_KEYS = Object.freeze({
    * absichtlich nicht, damit fremde Buch-Ids nicht abfragbar sind — deshalb gibt
    * es hier auch keine zwei Meldungen.
    */
-  NO_BOOK_ACCESS: 'err_no_book_access',
+  NO_BOOK_ACCESS: { key: 'err_no_book_access', terminal: true },
   /** Rolle zu niedrig. Traegt `detail: { actual, required }`. */
-  INSUFFICIENT_ROLE: 'err_insufficient_role',
+  INSUFFICIENT_ROLE: { key: 'err_insufficient_role', terminal: true, fields: ['actual', 'required'] },
   /** `book_id` keine positive Ganzzahl (nur auf `:book_id`-URL-Routen). */
-  INVALID_BOOK_ID: 'err_invalid_id',
+  INVALID_BOOK_ID: { key: 'err_invalid_id', terminal: true },
   /** `book_id` fehlt oder ist ungueltig (`POST /capture`, `POST /research`). */
-  BOOKID_REQ: 'err_bookid_req',
+  BOOKID_REQ: { key: 'err_bookid_req', terminal: true },
   /** `book_id`/`:id` fehlt oder ist keine positive Ganzzahl. */
-  INVALID_ID: 'err_invalid_id',
+  INVALID_ID: { key: 'err_invalid_id', terminal: true },
 
   // -------------------------------------------------------------- Nutzdaten
   /** Wert nicht in der Whitelist. `params: { field, allowed }`. */
-  INVALID_VALUE: 'err_invalid_value',
+  INVALID_VALUE: { key: 'err_invalid_value', terminal: true, fields: ['field', 'allowed'] },
   /**
    * URL nicht http(s), nicht normalisierbar oder ueber 2000 Zeichen
    * (`params: { max }`). Abgelehnt wird der ganze Request; gekuerzt wird nie.
+   * `max` steht fest im Text, eingesetzt wird nichts.
    */
-  INVALID_URL: 'err_invalid_url',
+  INVALID_URL: { key: 'err_invalid_url', terminal: true, fields: [] },
   /** `title`/`body`/`source` weder String noch `null`. `params: { field }`. */
-  INVALID_FIELD: 'err_invalid_field',
+  INVALID_FIELD: { key: 'err_invalid_field', terminal: true, fields: ['field'] },
   /**
    * `POST /research`: eine der URLs haengt schon an einem Fundstueck dieses
    * Buchs. Traegt `existing_id`. Der Ablauf antwortet darauf selbst (einmal mit
    * `allow_duplicate: true`, siehe `capture-runner.js`) — die Meldung ist fuer
    * den Fall, dass er es nicht kann.
    */
-  DUPLICATE_URL: 'err_duplicate_url',
+  DUPLICATE_URL: { key: 'err_duplicate_url', terminal: true },
   /** Fundstueck ohne Titel, Text und URL. */
-  EMPTY: 'err_empty',
+  EMPTY: { key: 'err_empty', terminal: true },
   /** Quelle ohne Titel und ohne Person. */
-  SOURCE_IDENTITY_REQ: 'err_source_identity_req',
-  CITEKEY_TAKEN: 'err_citekey_taken',
+  SOURCE_IDENTITY_REQ: { key: 'err_source_identity_req', terminal: true },
+  /** Den Fall behandelt der Ablauf selbst (erneut ohne `citekey`). */
+  CITEKEY_TAKEN: { key: 'err_citekey_taken', terminal: true, fields: ['citekey'] },
+  /** `POST /sources`: Werktitel ist nur eine Webadresse. `params: { field }`. */
+  CONTAINER_TITLE_URL: { key: 'err_container_title_url', terminal: true },
 
   // --------------------------------------------------------------- Anhaenge
-  ITEM_NOT_FOUND: 'err_item_not_found',
-  NO_IMAGE: 'err_no_image',
-  IMAGE_INVALID: 'err_image_invalid',
-  NO_DOC: 'err_no_doc',
+  ITEM_NOT_FOUND: { key: 'err_item_not_found', terminal: true },
+  NO_IMAGE: { key: 'err_no_image', terminal: true },
+  IMAGE_INVALID: { key: 'err_image_invalid', terminal: true },
+  NO_DOC: { key: 'err_no_doc', terminal: true },
   /**
    * PDF > 25 MB. In der Praxis nie zu sehen: der Body-Parser hat dieselbe
    * Schwelle und gewinnt — dann kommt ein 413 OHNE `error_code`. Wer nur auf
    * diesen Code prueft, faengt den Fall nie; siehe `STATUS_MESSAGE_KEYS[413]`.
    */
-  DOC_TOO_LARGE: 'err_doc_too_large',
-  DOC_NOT_PDF: 'err_doc_not_pdf',
-  DOC_UNREADABLE: 'err_doc_unreadable',
+  DOC_TOO_LARGE: { key: 'err_doc_too_large', terminal: true },
+  DOC_NOT_PDF: { key: 'err_doc_not_pdf', terminal: true },
+  DOC_UNREADABLE: { key: 'err_doc_unreadable', terminal: true },
   /** Quelle gehoert einem anderen Konto — Bibliotheks-Hoheit, nicht Buchrecht. */
-  NOT_SOURCE_OWNER: 'err_not_source_owner',
+  NOT_SOURCE_OWNER: { key: 'err_not_source_owner', terminal: true },
 
   // ----------------------------------------------------- Voruebergehend (503)
   /** `GET /research?q=`: Volltextsuche gescheitert — keine ungefilterte Liste. */
-  SEARCH_FAILED: 'err_search_failed',
+  SEARCH_FAILED: { key: 'err_search_failed' },
   /** Server startet gerade neu (Deploy). Es wurde nichts geschrieben. */
-  SHUTTING_DOWN: 'err_shutting_down',
+  SHUTTING_DOWN: { key: 'err_shutting_down' },
 
   // ------------------------------------------------------------ Quellenpfade
-  URL_REQ: 'err_url_req',
+  URL_REQ: { key: 'err_url_req', terminal: true },
   /** Auf `GET /sources/by-url` der Normalfall „kenne ich nicht", kein Fehler. */
-  NOT_FOUND: 'err_not_found',
+  NOT_FOUND: { key: 'err_not_found' },
 
   // ------------------------------------------------- Register-Abfrage (lookup)
-  LOOKUP_PARAM_REQUIRED: 'err_lookup_param_required',
-  LOOKUP_PARAM_AMBIGUOUS: 'err_lookup_param_ambiguous',
-  INVALID_DOI: 'err_invalid_doi',
-  INVALID_ISBN: 'err_invalid_isbn',
-  LOOKUP_NOT_FOUND: 'err_lookup_not_found',
-  LOOKUP_UNAVAILABLE: 'err_lookup_unavailable',
-  LOOKUP_FAILED: 'err_lookup_failed',
+  // `INVALID_DOI`/`INVALID_ISBN` sendet seit v7.3.0 auch `POST /sources`.
+  LOOKUP_PARAM_REQUIRED: { key: 'err_lookup_param_required', terminal: true },
+  LOOKUP_PARAM_AMBIGUOUS: { key: 'err_lookup_param_ambiguous', terminal: true },
+  INVALID_DOI: { key: 'err_invalid_doi', terminal: true },
+  INVALID_ISBN: { key: 'err_invalid_isbn', terminal: true },
+  LOOKUP_NOT_FOUND: { key: 'err_lookup_not_found', terminal: true },
+  LOOKUP_UNAVAILABLE: { key: 'err_lookup_unavailable' },
+  LOOKUP_FAILED: { key: 'err_lookup_failed' },
 
   // ------------------------------------------------------------- Eigene Codes
   // Nicht vom Server, sondern von dieser Erweiterung erzeugt. Sie stehen mit in
   // der Map, weil sonst genau die Faelle als „Unbekannter Fehler" erscheinen,
   // die wir selbst am besten erklaeren koennten.
-  NO_SERVER_CONFIGURED: 'err_no_server_configured',
-  NO_TOKEN_CONFIGURED: 'err_no_token_configured',
-  TIMEOUT: 'err_status_timeout',
-  CLIENT_VALIDATION_FAILED: 'err_client_validation_failed',
-  CLIENT_IMAGE_TOO_LARGE: 'err_client_image_too_large',
-  CLIENT_DOC_TOO_LARGE: 'err_client_doc_too_large',
-  CLIENT_PAYLOAD_TOO_LARGE: 'err_client_payload_too_large',
+  NO_SERVER_CONFIGURED: { key: 'err_no_server_configured', terminal: true },
+  NO_TOKEN_CONFIGURED: { key: 'err_no_token_configured', terminal: true },
+  TIMEOUT: { key: 'err_status_timeout' },
+  CLIENT_VALIDATION_FAILED: { key: 'err_client_validation_failed', terminal: true },
+  CLIENT_IMAGE_TOO_LARGE: { key: 'err_client_image_too_large', terminal: true },
+  CLIENT_DOC_TOO_LARGE: { key: 'err_client_doc_too_large', terminal: true },
+  CLIENT_PAYLOAD_TOO_LARGE: { key: 'err_client_payload_too_large', terminal: true },
   /** Auftrag wurde fuer einen anderen Server erfasst — angehalten, nicht umgeleitet. */
-  CLIENT_SERVER_CHANGED: 'err_client_server_changed',
+  CLIENT_SERVER_CHANGED: { key: 'err_client_server_changed', terminal: true },
   /** Serverwechsel ohne neues Token: das alte ginge sonst an den fremden Host. */
-  CLIENT_TOKEN_REQUIRED: 'err_client_token_required',
-  HARVEST_FAILED: 'err_harvest_failed',
-  NO_ACTIVE_TAB: 'err_no_active_tab',
-  INVALID_SERVER_URL: 'err_invalid_server_url',
+  CLIENT_TOKEN_REQUIRED: { key: 'err_client_token_required', terminal: true },
+  /**
+   * 2xx, aber nicht die Antwort des Servers: Anmeldeseite eines Proxys, WLAN-
+   * Portal, Datensatz ohne `id`. Nichts gilt als gespeichert; wiederholen.
+   */
+  CLIENT_UNEXPECTED_RESPONSE: { key: 'err_client_unexpected_response', retry: true },
+  HARVEST_FAILED: { key: 'err_harvest_failed' },
+  NO_ACTIVE_TAB: { key: 'err_no_active_tab' },
+  INVALID_SERVER_URL: { key: 'err_invalid_server_url', terminal: true },
   // Interner Fehler, kein Serverproblem. Ohne Eintrag wuerde `err_unmapped_code`
   // dem Server etwas anhaengen, was in der Erweiterung schiefgegangen ist.
-  UNKNOWN_MESSAGE: 'err_unknown_message',
+  UNKNOWN_MESSAGE: { key: 'err_unknown_message' },
 });
+
+/** Code -> i18n-Schluessel, abgeleitet; die Tests halten sie gegen den Vertrag. */
+export const ERROR_MESSAGE_KEYS = Object.freeze(
+  Object.fromEntries(Object.entries(ERROR_CODES).map(([code, entry]) => [code, entry.key])),
+);
 
 /**
  * Fallback nach HTTP-Status, wenn der Server keinen Code mitschickt.
@@ -208,76 +232,6 @@ const STATUS_MESSAGE_KEYS = Object.freeze({
   504: 'err_status_timeout',
 });
 
-/**
- * Codes, bei denen ein Wiederholen sinnlos ist (der Nutzer muss handeln).
- *
- * Alles, was der Server fachlich ablehnt, gehoert hierher: dieselbe Anfrage
- * bekommt dieselbe Antwort. Ausgenommen sind die `LOOKUP_*`-502er — dort ist
- * ein Fremddienst kurz weg, nicht die Anfrage falsch.
- */
-const TERMINAL_CODES = new Set([
-  'NOT_LOGGED_IN',
-  'LOGIN_REQ',
-  // Ein fehlender Scope ist eine Eigenschaft des Tokens, keine Stoerung:
-  // wiederholen aendert nichts, der Nutzer muss ein passendes Token holen.
-  'DEVICE_SCOPE_FORBIDDEN',
-  'DEMO_TOKEN_FIXED',
-  'NO_BOOK_ACCESS',
-  'INSUFFICIENT_ROLE',
-  'INVALID_BOOK_ID',
-  'BOOKID_REQ',
-  'INVALID_ID',
-  'INVALID_VALUE',
-  'INVALID_URL',
-  'INVALID_FIELD',
-  'DUPLICATE_URL',
-  'EMPTY',
-  'SOURCE_IDENTITY_REQ',
-  'ITEM_NOT_FOUND',
-  'NO_IMAGE',
-  'IMAGE_INVALID',
-  'NO_DOC',
-  'DOC_TOO_LARGE',
-  'DOC_NOT_PDF',
-  'DOC_UNREADABLE',
-  'NOT_SOURCE_OWNER',
-  'URL_REQ',
-  'LOOKUP_PARAM_REQUIRED',
-  'LOOKUP_PARAM_AMBIGUOUS',
-  'INVALID_DOI',
-  'INVALID_ISBN',
-  'LOOKUP_NOT_FOUND',
-  // Eigene Ablehnungen: erneut senden aendert nichts am Inhalt.
-  'NO_SERVER_CONFIGURED',
-  'NO_TOKEN_CONFIGURED',
-  'CLIENT_VALIDATION_FAILED',
-  'CLIENT_IMAGE_TOO_LARGE',
-  'CLIENT_DOC_TOO_LARGE',
-  'CLIENT_PAYLOAD_TOO_LARGE',
-  'CLIENT_SERVER_CHANGED',
-  'CLIENT_TOKEN_REQUIRED',
-  'INVALID_SERVER_URL',
-]);
-
-/**
- * Wie die Platzhalter einer Meldung zu fuellen sind.
- *
- * Ohne das haengt die Reihenfolge an der Schluesselreihenfolge des
- * JSON-Objekts — bei `INSUFFICIENT_ROLE` also daran, ob der Server
- * `{actual, required}` oder `{required, actual}` serialisiert. Hier steht sie
- * ausdruecklich.
- *
- * @type {Readonly<Record<string, readonly string[]>>}
- */
-const SUBSTITUTION_FIELDS = Object.freeze({
-  INSUFFICIENT_ROLE: ['actual', 'required'],
-  INVALID_VALUE: ['field', 'allowed'],
-  INVALID_FIELD: ['field'],
-  // `params.max` steht fest bei 2000 und im Text; nichts einsetzen.
-  INVALID_URL: [],
-  CITEKEY_TAKEN: ['citekey'],
-});
-
 /** HTTP-Status, die ein Wiederholen rechtfertigen. */
 const RETRYABLE_STATUS = new Set([408, 425, 429, 500, 502, 503, 504, 507, 522, 524]);
 
@@ -296,7 +250,7 @@ function codeOf(error) {
  */
 export function messageKeyForError(error = {}) {
   const code = codeOf(error);
-  if (code && ERROR_MESSAGE_KEYS[code]) return ERROR_MESSAGE_KEYS[code];
+  if (ERROR_CODES[code]) return ERROR_CODES[code].key;
   if (error.networkError) return 'err_network';
 
   // Ein Code, den diese Version nicht kennt, darf nicht hinter einem
@@ -328,7 +282,7 @@ export function substitutionsForError(error = {}) {
     return [code, String(error.status || 0)];
   }
 
-  const fields = SUBSTITUTION_FIELDS[code];
+  const fields = ERROR_CODES[code]?.fields;
   if (fields) {
     return fields.map((field) => {
       const value = params[field];
@@ -346,11 +300,9 @@ export function substitutionsForError(error = {}) {
  */
 export function isRetryable(error = {}) {
   if (error.networkError) return true;
-  const code = codeOf(error);
-  if (code && TERMINAL_CODES.has(code)) return false;
-  // CITEKEY_TAKEN wird im Ablauf selbst behandelt (ohne citekey erneut senden),
-  // darf also nicht als generischer Retry durchrutschen.
-  if (code === 'CITEKEY_TAKEN') return false;
+  const known = ERROR_CODES[codeOf(error)];
+  if (known?.terminal) return false;
+  if (known?.retry) return true;
   const status = Number(error.status) || 0;
   if (status === 0) return true; // kein HTTP zustande gekommen
   if (RETRYABLE_STATUS.has(status)) return true;

@@ -11,45 +11,41 @@
  */
 
 import { createApiClient, describeDevice } from './api-client.js';
-import { probeCapabilities } from './capabilities.js';
-import { runCaptureJob } from './capture-runner.js';
 import { createAttachmentStore } from './attachment-store.js';
-import { createIdbBackend } from './idb.js';
+import { probeCapabilities } from './capabilities.js';
+import { createDuplicateChecker } from './duplicate-check.js';
 import { createHandlers, lookupHandler } from './handlers.js';
+import { createIdbBackend } from './idb.js';
+import { UNDO_NOTIFICATION_PREFIX, createNotifier } from './notifications.js';
+import { activeTab, captureScreenshot, fetchPdfInPage, harvestTab } from './page-access.js';
+import { createQueueRunner } from './queue-runner.js';
 import { createQueue } from './queue.js';
 import { createStore } from './state.js';
-
-const store = createStore();
-
 import {
   BOOKS_TTL_MS,
+  CAPABILITY_NAMES,
   CAPABILITY_TTL_MS,
   STORAGE_KEYS,
   TOKEN_STATE,
   canWriteToBook,
   capabilityEnabled,
 } from '../shared/config.js';
-import { ApiError, describeError, isRouteMissing } from '../shared/errors.js';
-import { summarizeDuplicates } from '../shared/duplicates.js';
+import { describeError } from '../shared/errors.js';
 import { intentFromHarvest } from '../shared/intent.js';
-import { LIMITS, RESEARCH_LIST } from '../shared/limits.js';
-import { attachmentsAreLost, incompleteText } from '../shared/outcome.js';
-import { t } from '../ui/chrome-i18n.js';
+import { LIMITS } from '../shared/limits.js';
 import { toOriginPattern } from '../shared/url.js';
+import { t } from '../ui/chrome-i18n.js';
 
 const QUEUE_ALARM = 'schreibwerkstatt-queue';
 const CONTEXT_MENU_QUOTE = 'schreibwerkstatt-capture-quote';
-const UNDO_NOTIFICATION_PREFIX = 'undo:';
-
-/** Chrome deckelt Alarme in gepackten Erweiterungen auf 30 s. */
-const MIN_ALARM_DELAY_MS = 30 * 1000;
-
 /** Einmalig beim Start des Workers abgefragt; konstant ueber seine Lebensdauer. */
 const EXTENSION_VERSION = chrome.runtime.getManifest().version;
 
 // ---------------------------------------------------------------------------
 // Grundbausteine
 // ---------------------------------------------------------------------------
+
+const store = createStore();
 
 const api = createApiClient({
   getConfig: store.getConfig,
@@ -73,49 +69,6 @@ const queue = createQueue({
   save: store.saveQueue,
   translate: t,
 });
-
-/**
- * Laufender Durchlauf von `processQueue` — verhindert, dass zwei Wecker
- * gleichzeitig dieselbe Queue abarbeiten.
- * @type {Promise<void>|null}
- */
-let current = null;
-/** Waehrend des Durchlaufs angefordert: danach noch einmal nachsehen. */
-let again = false;
-
-/**
- * Was beim letzten Durchlauf mit einem Auftrag passiert ist.
- *
- * Ein erfolgreicher Auftrag verlaesst die Queue — sein `progress` waere danach
- * nicht mehr abfragbar. Genau der traegt aber die Antwortflags des Servers
- * (`source_created`, `research_created`), und ohne die kann das Popup nicht
- * sagen „war schon in der Bibliothek". Also hier kurz zwischenlagern, bis die
- * Antwort auf `SUBMIT_CAPTURE` sie abgeholt hat.
- *
- * @type {Map<string, import('../shared/config.js').CaptureProgress>}
- */
-const lastOutcome = new Map();
-
-/**
- * Auftraege aus dem Kontextmenue holt niemand ab — dort gibt es kein Popup, das
- * auf eine Antwort wartet. Ohne Deckel wuechse die Ablage bis zum Ende der
- * Worker-Lebensdauer.
- */
-const LAST_OUTCOME_MAX = 20;
-
-/**
- * @param {string} jobId
- * @param {import('../shared/config.js').CaptureProgress} progress
- */
-function rememberOutcome(jobId, progress) {
-  lastOutcome.set(jobId, { ...progress });
-  // Map haelt die Einfuegereihenfolge — der aelteste Eintrag geht zuerst.
-  while (lastOutcome.size > LAST_OUTCOME_MAX) {
-    const oldest = lastOutcome.keys().next().value;
-    if (oldest === undefined) break;
-    lastOutcome.delete(oldest);
-  }
-}
 
 /**
  * Anhaenge (Screenshot, PDF) liegen getrennt von der Warteschlange: im
@@ -180,23 +133,28 @@ async function setBadge(text, color, title) {
  * Nutzer ausgeloesten Aktion.
  *
  * @param {boolean} [allowProbe]
- * @returns {Promise<{capture: boolean, byUrl: boolean, researchList: boolean, researchScopeMissing: boolean}>}
+ * @returns {Promise<{capture: boolean, captureUrls: boolean, byUrl: boolean, researchList: boolean, researchScopeMissing: boolean}>}
  */
 async function resolveCapabilities(allowProbe = true) {
   let capabilities = await store.getCapabilities();
 
+  const bookId = (await store.readState())[STORAGE_KEYS.BOOKS].find(canWriteToBook)?.id ?? null;
   const needsProbe =
-    (capabilities.capture.mode === 'auto' && capabilities.capture.detected === null) ||
-    (capabilities.byUrl.mode === 'auto' && capabilities.byUrl.detected === null) ||
-    (capabilities.researchList.mode === 'auto' && capabilities.researchList.detected === null) ||
-    Date.now() - (capabilities.probedAt || 0) > CAPABILITY_TTL_MS;
+    Date.now() - (capabilities.probedAt || 0) > CAPABILITY_TTL_MS ||
+    CAPABILITY_NAMES.some(
+      (name) =>
+        capabilities[name].mode === 'auto' &&
+        capabilities[name].detected === null &&
+        // Ohne beschreibbares Buch ist diese eine Probe nicht moeglich.
+        (name !== 'captureUrls' || bookId !== null),
+    );
 
   if (allowProbe && needsProbe) {
     const config = await store.getConfig();
     const tokenState = await store.getTokenState();
     if (config.serverUrl && config.token && tokenState !== TOKEN_STATE.INVALID) {
       try {
-        const detected = await probeCapabilities(api);
+        const detected = await probeCapabilities(api, { bookId });
         capabilities = await store.saveDetectedCapabilities(detected);
       } catch {
         // Probe ist Kuer. Fehlschlag heisst: Fallback-Pfad benutzen.
@@ -206,13 +164,14 @@ async function resolveCapabilities(allowProbe = true) {
 
   return {
     capture: capabilityEnabled(capabilities.capture),
+    captureUrls: capabilityEnabled(capabilities.captureUrls),
     byUrl: capabilityEnabled(capabilities.byUrl),
     researchList: capabilityEnabled(capabilities.researchList),
     researchScopeMissing: !!capabilities.researchList.scopeMissing,
   };
 }
 
-/** @param {'capture'|'byUrl'|'researchList'} name */
+/** @param {import('../shared/config.js').CapabilityName} name */
 function markCapabilityMissing(name) {
   // Nur den einen Befund nennen: `pick` behaelt die uebrigen, und das Lesen
   // geschieht innerhalb der serialisierten Schreibkette des Stores.
@@ -240,178 +199,6 @@ async function hasHostPermission(serverUrl) {
 }
 
 // ---------------------------------------------------------------------------
-// Dublettenpruefung
-// ---------------------------------------------------------------------------
-
-/**
- * „Habe ich diese Quelle schon?" — ueber `GET /sources/by-url`.
- *
- * @param {{byUrl: boolean}} capabilities
- * @param {{url: string, bookId?: number|string|null}} message
- */
-async function checkSourceDuplicate(capabilities, message) {
-  if (!capabilities.byUrl) return { supported: false };
-  try {
-    const found = await api.findSourceByUrl(message.url, message.bookId ?? '');
-    return { supported: true, found: true, source: found.source, linkedToBook: !!found.linked_to_book };
-  } catch (error) {
-    const err = /** @type {any} */ (error);
-    if (err.status === 404 && err.jsonBody === true) return { supported: true, found: false };
-    if (isRouteMissing(err)) {
-      markCapabilityMissing('byUrl');
-      return { supported: false };
-    }
-    throw error;
-  }
-}
-
-/**
- * „Habe ich diese SEITE in diesem Buch schon erfasst?" — ueber `GET /research`.
- *
- * Gefragt wird nach dem Buch, nicht nach einem Textbegriff: `q` wuerde den
- * FTS5-Vorfilter des Servers anwerfen, dessen 500er-Deckel VOR Filter und
- * Sortierung greift. Verglichen wird die URL, siehe `shared/duplicates.js`.
- *
- * Der Aufruf ist Komfort und darf das Erfassen nie blockieren — deshalb wird
- * jeder Fehler zu einem Befund, nicht zu einer Ausnahme.
- *
- * @param {{researchList: boolean, researchScopeMissing: boolean}} capabilities
- * @param {{url: string, bookId?: number|string|null}} message
- */
-async function checkResearchDuplicate(capabilities, message) {
-  if (!message.bookId) return { supported: false };
-  if (!capabilities.researchList) {
-    return { supported: false, scopeMissing: capabilities.researchScopeMissing };
-  }
-
-  try {
-    const items = await api.listResearch({
-      bookId: message.bookId,
-      sort: 'updated',
-      limit: RESEARCH_LIST.LIMIT_MAX,
-    });
-    return {
-      supported: true,
-      ...summarizeDuplicates({
-        items: /** @type {import('../shared/duplicates.js').ResearchListItem[]} */ (items),
-        url: message.url,
-        limit: RESEARCH_LIST.LIMIT_MAX,
-      }),
-    };
-  } catch (error) {
-    const err = /** @type {any} */ (error);
-
-    if (isRouteMissing(err)) {
-      markCapabilityMissing('researchList');
-      return { supported: false };
-    }
-
-    // Fehlender Scope ist ein Befund ueber das Token: melden, nicht wiederholen.
-    if (err.status === 403 && err.code === 'DEVICE_SCOPE_FORBIDDEN') {
-      void store.saveDetectedCapabilities({ researchList: true, researchScopeMissing: true });
-      return { supported: false, scopeMissing: true, error: describeError(err, t) };
-    }
-
-    return { supported: false, error: describeError(err, t) };
-  }
-}
-
-// ---------------------------------------------------------------------------
-// Seitenzugriff (nur im Moment der Nutzeraktion)
-// ---------------------------------------------------------------------------
-
-/**
- * @returns {Promise<chrome.tabs.Tab|null>}
- */
-async function activeTab() {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  return tab || null;
-}
-
-/**
- * Injiziert das Ernte-Script und ruft es auf.
- *
- * Zwei Aufrufe, damit der Rueckgabewert zuverlaessig ankommt: der erste
- * laedt das Buendel, der zweite ruft die registrierte Funktion.
- *
- * @param {number} tabId
- * @param {{includeArticleText?: boolean}} [options]
- */
-async function harvestTab(tabId, options = {}) {
-  await chrome.scripting.executeScript({
-    target: { tabId },
-    files: ['content/harvest.js'],
-  });
-
-  const results = await chrome.scripting.executeScript({
-    target: { tabId },
-    args: [{ includeArticleText: options.includeArticleText !== false }],
-    func: (opts) => {
-      const bridge = /** @type {any} */ (globalThis).__schreibwerkstatt;
-      return bridge ? bridge.harvest(opts) : null;
-    },
-  });
-
-  const result = results && results[0] ? results[0].result : null;
-  if (!result) {
-    throw new ApiError({ code: 'HARVEST_FAILED', status: 0, message: 'content script returned nothing' });
-  }
-  return result;
-}
-
-/**
- * Holt ein PDF im Seitenkontext.
- *
- * Der Worker selbst darf fremde Hosts nicht anfragen (keine Host-Permission
- * ausser dem App-Host). Im Seitenkontext ist ein Same-Origin-Abruf dagegen
- * erlaubt — deshalb bieten wir „PDF mitschicken" nur bei gleicher Herkunft an.
- *
- * @param {number} tabId
- * @param {string} pdfUrl
- * @returns {Promise<{base64?: string, size?: number, error?: string}>}
- */
-async function fetchPdfInPage(tabId, pdfUrl) {
-  const results = await chrome.scripting.executeScript({
-    target: { tabId },
-    args: [pdfUrl, LIMITS.DOC_MAX_BYTES],
-    func: async (/** @type {string} */ url, /** @type {number} */ maxBytes) => {
-      try {
-        const response = await fetch(url, { credentials: 'include' });
-        if (!response.ok) return { error: `HTTP_${response.status}` };
-        const buffer = await response.arrayBuffer();
-        if (buffer.byteLength > maxBytes) return { error: 'TOO_LARGE', size: buffer.byteLength };
-        const bytes = new Uint8Array(buffer);
-        let binary = '';
-        const chunk = 0x8000;
-        for (let i = 0; i < bytes.length; i += chunk) {
-          binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
-        }
-        return { base64: btoa(binary), size: buffer.byteLength };
-      } catch (error) {
-        return { error: 'FETCH_FAILED' };
-      }
-    },
-  });
-
-  return (results && results[0] && results[0].result) || { error: 'FETCH_FAILED' };
-}
-
-/**
- * @param {number} windowId
- * @returns {Promise<{base64: string, contentType: string, size: number}>}
- */
-async function captureScreenshot(windowId) {
-  const dataUrl = await chrome.tabs.captureVisibleTab(windowId, { format: 'jpeg', quality: 80 });
-  const comma = dataUrl.indexOf(',');
-  const base64 = dataUrl.slice(comma + 1);
-  const size = Math.floor((base64.length * 3) / 4);
-  if (size > LIMITS.IMAGE_MAX_BYTES) {
-    throw new ApiError({ status: 400, code: 'CLIENT_IMAGE_TOO_LARGE', params: { size } });
-  }
-  return { base64, contentType: 'image/jpeg', size };
-}
-
-// ---------------------------------------------------------------------------
 // Buecher
 // ---------------------------------------------------------------------------
 
@@ -428,7 +215,7 @@ async function fetchBooks(force = false) {
 
   const books = await api.getBooks();
   await store.saveBooks(books);
-  await store.setTokenState(TOKEN_STATE.VALID);
+  await store.confirmTokenAccepted();
   await refreshBadge();
 
   // Ein Standardbuch, das es nicht mehr gibt oder in dem wir nur lesen
@@ -445,215 +232,33 @@ async function fetchBooks(force = false) {
 }
 
 // ---------------------------------------------------------------------------
-// Warteschlange abarbeiten
+// Zusammenbau
 // ---------------------------------------------------------------------------
 
-/**
- * Arbeitet die Warteschlange ab. Laeuft schon ein Durchlauf, wird kein
- * zweiter gestartet, sondern ein weiterer angehaengt und das Ganze abgewartet.
- *
- * Frueher kehrte ein zweiter Aufruf sofort zurueck. `SUBMIT_CAPTURE` fand den
- * eben angelegten Auftrag dann unbearbeitet vor und das Popup meldete „in
- * Warteschlange: unbekannter Fehler" — ohne dass etwas schiefgegangen war.
- *
- * @returns {Promise<void>}
- */
-function processQueue() {
-  if (current) {
-    again = true;
-    return current;
-  }
-  current = (async () => {
-    try {
-      do {
-        again = false;
-        await processQueueOnce();
-      } while (again);
-    } finally {
-      current = null;
-    }
-  })();
-  return current;
-}
+const { notify, showUndoNotification, notifySuccess, notifyFailure } = createNotifier({ store, t });
 
-async function processQueueOnce() {
-  try {
-    const jobs = await queue.due();
-    // Nur proben, wenn ohnehin gesendet wird. Ein Wecker, der nichts
-    // vorfindet, loest keinen einzigen Netzwerkaufruf aus.
-    const capabilities = await resolveCapabilities(jobs.length > 0);
+const { checkSourceDuplicate, checkResearchDuplicate } = createDuplicateChecker({
+  api,
+  store,
+  markCapabilityMissing,
+  t,
+});
 
-    const { serverUrl } = jobs.length ? await store.getConfig() : { serverUrl: '' };
-
-    for (const due of jobs) {
-      // Ein Auftrag im Undo-Fenster wird beim Faelligwerden regulaer gesendet.
-      // `claim` statt der Momentaufnahme: was der Nutzer inzwischen
-      // zurueckgenommen oder verworfen hat, geht nicht mehr hinaus.
-      const job = await queue.claim(due.id);
-      if (!job) continue;
-      try {
-        // Erfasst fuer einen anderen Server: seine `book_id` gilt hier nicht.
-        // Angehalten und gemeldet, nie umgeleitet — und nie still verworfen.
-        if (job.serverUrl && serverUrl && job.serverUrl !== serverUrl) {
-          throw new ApiError({
-            status: 0,
-            code: 'CLIENT_SERVER_CHANGED',
-            params: { server: job.serverUrl },
-            message: `job for ${job.serverUrl}`,
-          });
-        }
-        await restoreAttachments(job);
-        await runCaptureJob(job, {
-          api,
-          capabilities,
-          onCapabilityMissing: markCapabilityMissing,
-          onProgress: async (progress) => {
-            await queue.update(job.id, { progress: { ...progress } });
-          },
-        });
-        rememberOutcome(job.id, job.progress);
-        await queue.complete(job.id);
-        await attachmentCache.delete(job.id);
-        await notifySuccess(job);
-      } catch (error) {
-        job.intent.attachments = {};
-        const { willRetry } = await queue.fail(job.id, error, job.progress);
-        // Auch nach dem endgueltigen Scheitern bleibt der Anhang liegen: der
-        // Nutzer kann den Auftrag in den Optionen erneut anstossen, und dann
-        // soll er vollstaendig rausgehen. Weg ist er erst mit dem Verwerfen.
-        if (!willRetry) await notifyFailure(job, error);
-      }
-    }
-  } catch (error) {
-    // Ein Fehler ausserhalb eines Auftrags (Speicher, Konfiguration) darf
-    // nicht als unbehandelte Rejection verschwinden.
-    console.error('processQueue', error);
-  } finally {
-    try {
-      await scheduleNextWake();
-      await refreshBadge();
-    } catch (error) {
-      console.error('processQueue/finally', error);
-    }
-  }
-}
-
-/**
- * Haengt die im Speicher gehaltenen Anhaenge wieder an den Auftrag.
- * Fehlen sie (Worker-Neustart), wird der Verlust am Auftrag vermerkt.
- *
- * @param {import('../shared/config.js').CaptureJob} job
- */
-async function restoreAttachments(job) {
-  const cached = await attachmentCache.get(job.id);
-  job.intent.attachments = cached || {};
-
-  if (attachmentsAreLost(job.intent.attachmentsDeclared || {}, job.progress, !!cached)) {
-    job.progress.attachmentsLost = true;
-  }
-  if (job.intent.quoteApproximate) job.progress.quoteApproximate = true;
-}
-
-async function scheduleNextWake() {
-  const at = await queue.nextWakeAt();
-  if (at === null) {
-    await chrome.alarms.clear(QUEUE_ALARM);
-    return;
-  }
-  const delay = Math.max(at - Date.now(), 0);
-  // Kurze Wartezeiten (Undo-Fenster) faengt ein Timer ab; der Alarm ist nur
-  // das Netz darunter, falls der Worker vorher eingeschlaefert wird.
-  if (delay < MIN_ALARM_DELAY_MS) {
-    setTimeout(() => {
-      void processQueue();
-    }, delay + 50);
-  }
-  await chrome.alarms.create(QUEUE_ALARM, { when: Date.now() + Math.max(delay, MIN_ALARM_DELAY_MS) });
-}
-
-// ---------------------------------------------------------------------------
-// Benachrichtigungen
-// ---------------------------------------------------------------------------
-
-/**
- * @param {string} id
- * @param {chrome.notifications.NotificationOptions} options
- */
-async function notify(id, options) {
-  const settings = await store.getSettings();
-  if (!settings.notifications) return;
-  if (!chrome.notifications) return;
-  try {
-    await chrome.notifications.create(
-      id,
-      /** @type {chrome.notifications.NotificationCreateOptions} */ ({
-        type: 'basic',
-        iconUrl: chrome.runtime.getURL('icons/icon-128.png'),
-        silent: true,
-        ...options,
-      }),
-    );
-  } catch {
-    // Benachrichtigungen sind Komfort, kein Vertrag.
-  }
-}
-
-/**
- * @param {import('../shared/config.js').CaptureJob} job
- * @param {number} delayMs
- */
-async function showUndoNotification(job, delayMs) {
-  const seconds = Math.round(delayMs / 1000);
-  await notify(`${UNDO_NOTIFICATION_PREFIX}${job.id}`, {
-    title: t('notify_quote_captured_title'),
-    message: t('notify_quote_captured_message', [
-      job.intent.bookName || String(job.intent.bookId ?? ''),
-      String(seconds),
-    ]),
-    contextMessage: (job.intent.body || '').slice(0, 120),
-    buttons: [{ title: t('notify_undo_button') }],
-    requireInteraction: false,
-  });
-}
-
-/**
- * Erfolgsmeldung — und zwar die ganze.
- *
- * Ein Auftrag, der seinen Anhang beim Neustart des Workers verloren hat oder
- * dessen Zitierschluessel schon vergeben war, gilt als erfolgreich und
- * verlaesst die Queue. Mit ihm verschwaende die Notiz, dass etwas fehlt —
- * hier ist die einzige Stelle, an der der Nutzer sie noch erfaehrt. Deshalb
- * haengt sie an der Meldung und nicht an der Warteschlange.
- *
- * @param {import('../shared/config.js').CaptureJob} job
- */
-async function notifySuccess(job) {
-  const key =
-    job.intent.mode === 'source'
-      ? 'notify_saved_source'
-      : job.intent.mode === 'both'
-        ? 'notify_saved_both'
-        : 'notify_saved_research';
-  const incomplete = incompleteText(job.progress, t);
-  await notify(`done:${job.id}`, {
-    title: incomplete ? t('notify_saved_incomplete_title') : t('notify_saved_title'),
-    message: [t(key, [job.intent.bookName || '']), incomplete].filter(Boolean).join(' '),
-    contextMessage: job.intent.title.slice(0, 120),
-  });
-}
-
-/**
- * @param {import('../shared/config.js').CaptureJob} job
- * @param {any} error
- */
-async function notifyFailure(job, error) {
-  const described = describeError(error, t);
-  await notify(`fail:${job.id}`, {
-    title: t('notify_failed_title'),
-    message: described.text,
-    contextMessage: job.intent.title.slice(0, 120),
-  });
-}
+const { processQueue, scheduleNextWake, lastOutcome } = createQueueRunner({
+  queue,
+  store,
+  api,
+  attachmentCache,
+  resolveCapabilities,
+  markCapabilityMissing,
+  notifySuccess,
+  notifyFailure,
+  refreshBadge,
+  setAlarm: async (at) => {
+    if (at === null) await chrome.alarms.clear(QUEUE_ALARM);
+    else await chrome.alarms.create(QUEUE_ALARM, { when: at });
+  },
+});
 
 // ---------------------------------------------------------------------------
 // Kontextmenue: Zitat erfassen
@@ -774,7 +379,6 @@ const handlerCtx = {
   processQueue,
   scheduleNextWake,
   resolveCapabilities,
-  markCapabilityMissing,
   checkSourceDuplicate,
   checkResearchDuplicate,
   fetchBooks,

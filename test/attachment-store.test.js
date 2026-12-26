@@ -97,28 +97,27 @@ describe('createAttachmentStore', () => {
 
   it('prune entfernt nur Anhaenge ohne Auftrag', async () => {
     const backend = createIdbBackend({ indexedDB: new IDBFactory() });
+    const before = createAttachmentStore({ backend });
+    await before.set('job_lebt', PDF);
+    await before.set('job_weg', PDF);
+
+    // Verwaist ist ein Rest aus einem FRUEHEREN Leben des Workers.
     const store = createAttachmentStore({ backend });
-    await store.set('job_lebt', PDF);
-    await store.set('job_weg', PDF);
 
     assert.equal(await store.prune(async () => ['job_lebt']), 1);
     assert.deepEqual(await backend.keys(), ['job_lebt']);
     assert.equal(await store.get('job_weg'), undefined);
   });
 
-  it('prune liest die Auftraege erst nach den Schluesseln — kein Wettrennen beim Kaltstart', async () => {
+  it('prune laesst einen Anhang liegen, dessen Auftrag gerade erst entsteht', async () => {
     const backend = createIdbBackend({ indexedDB: new IDBFactory() });
     const store = createAttachmentStore({ backend });
-    /** @type {string[]} */
-    const queue = [];
-
-    // Ein Auftrag, der den Worker weckt, landet zuerst in der Warteschlange,
-    // dann sein Anhang — beides, bevor `prune` die Auftraege liest.
-    queue.push('job_neu');
+    // Der Anhang kommt VOR dem Auftrag: in der Warteschlange steht noch nichts.
     await store.set('job_neu', PDF);
 
-    assert.equal(await store.prune(async () => queue), 0);
+    assert.equal(await store.prune(async () => []), 0);
     assert.deepEqual(await store.get('job_neu'), PDF);
+    assert.deepEqual(await backend.keys(), ['job_neu']);
   });
 
   it('prune ohne gespeicherte Anhaenge liest die Warteschlange gar nicht erst', async () => {

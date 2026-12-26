@@ -15,10 +15,11 @@ import { describeError } from './errors.js';
  * Hier nie `document.getElementById` direkt — der Cast waere sonst an jeder
  * Aufrufstelle zu wiederholen.
  * @param {string} id
+ * @param {Document} [doc]
  * @returns {any}
  */
-export function el(id) {
-  return document.getElementById(id);
+export function el(id, doc = document) {
+  return doc.getElementById(id);
 }
 
 /**

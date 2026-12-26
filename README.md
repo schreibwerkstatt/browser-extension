@@ -1,11 +1,14 @@
 # Schreibwerkstatt – Browser-Erweiterung
 
 Chrome-Erweiterung (Manifest V3), mit der du beim Surfen Webseiten erfasst und in
-deine selbst gehostete Schreib-App „Schreibwerkstatt“ schickst — entweder als
+deine Schreib-App „Schreibwerkstatt“ schickst (gehostet auf
+[schreibwerkstatt.app](https://schreibwerkstatt.app) oder selbst betrieben) — entweder als
 **Recherche-Fundstück** auf dem Wissensboard eines Buchs oder als **zitierfähige
 Quelle** in deiner Literaturbibliothek.
 
-Die Server-App wird nicht in diesem Repository entwickelt. Die Erweiterung spricht
+**Installieren:** [im Chrome Web Store](https://chromewebstore.google.com/detail/kbekgjommnbkibdpdpdiaokcpnpiopdo) — Updates kommen automatisch.
+
+Die Server-App wird nicht in diesem Repository entwickelt ([schreibwerkstatt](https://github.com/schreibwerkstatt/schreibwerkstatt)). Die Erweiterung spricht
 ausschließlich deren REST-JSON-API an, unter der Adresse, die du selbst einträgst.
 
 ---
@@ -19,7 +22,7 @@ ausschließlich deren REST-JSON-API an, unter der Adresse, die du selbst einträ
 - [Entwicklung](#entwicklung)
 - [Aufbau](#aufbau)
 - [Verhalten im Detail](#verhalten-im-detail)
-- [Getroffene Annahmen](#getroffene-annahmen)
+- [Sicherheit](#sicherheit)
 - [Drittcode und Lizenzen](#drittcode-und-lizenzen)
 - [Veröffentlichen](#veröffentlichen)
 
@@ -27,7 +30,11 @@ ausschließlich deren REST-JSON-API an, unter der Adresse, die du selbst einträ
 
 ## Einrichtung
 
-### 1. Erweiterung bauen und laden
+### 1. Erweiterung installieren
+
+Aus dem [Chrome Web Store](https://chromewebstore.google.com/detail/kbekgjommnbkibdpdpdiaokcpnpiopdo) installieren — das ist der normale Weg.
+
+Wer den Quellcode selbst bauen will (Entwicklung, eigene Änderungen):
 
 ```bash
 npm install
@@ -46,8 +53,8 @@ Danach in Chrome:
 
 In der Web-App der Schreibwerkstatt:
 
-**Einstellungen → Geräte → Neues Gerät** → als Art **Erfassung** (`capture`) wählen
-→ Token kopieren. Der Klartext wird genau einmal angezeigt.
+**Profil & Einstellungen → Geräte** → als Art **Browser-Erweiterung (nur Erfassen)**
+(`capture`) wählen → **Token erstellen** → Token kopieren. Der Klartext wird genau einmal angezeigt.
 
 Das Token beginnt mit `swd_` und trägt die Scopes `content:read,capture:write`.
 Damit darf es genau das, was diese Erweiterung tut: Bücher lesen, Fundstücke und
@@ -56,7 +63,7 @@ Quellen anlegen, Anhänge hochladen. Alles andere — Manuskripttext, `/me/*`,
 DEVICE_SCOPE_FORBIDDEN`.
 
 Die Einschränkung ist der Punkt: die Erweiterung lebt in fremden Tabs, und ein dort
-entwendetes Token darf nicht am Buch schreiben können. Ein Token der Art **Gerät**
+entwendetes Token darf nicht am Buch schreiben können. Ein Token der Art **Gerät (Vollzugriff)**
 (`device`, für die macOS- und Android-Clients) funktioniert hier zwar auch, gibt
 aber unnötig viel Recht in einen Browser-Tab.
 
@@ -142,6 +149,9 @@ Erweiterung versucht es mit wachsendem Abstand erneut (15 s, 1 min, 5 min, 30 mi
 bleiben in der Liste stehen, bis du sie in den Optionen ausdrücklich verwirfst.
 Fehler, bei denen ein Wiederholen sinnlos ist — abgelaufenes Token, fehlender
 Scope, abgelehnte Angaben — werden gar nicht erst wiederholt, sondern gemeldet.
+Trägst du ein neues Token ein, gehen die daran gescheiterten Einträge von selbst
+wieder in die Reihe. **Jetzt alle wiederholen** in den Optionen nimmt auch die
+endgültig gescheiterten mit.
 
 Jede Fehlermeldung nennt den `error_code` in Klammern, damit du im Server-Log
 danach suchen kannst.
@@ -263,6 +273,9 @@ stillschweigender Wiederholungsversuch unternommen.
 
 ### Datenlöschung
 
+**Token löschen** in den Optionen entfernt nur das Token; wartende Einträge bleiben
+erhalten. Widerrufen wird es damit nicht — das geht in der Web-App.
+
 Erweiterung deinstallieren entfernt `chrome.storage.local` vollständig — Token,
 Buchliste und Warteschlange inklusive. Bereits an den Server gesendete Einträge
 verwaltest du in der Web-App.
@@ -296,13 +309,21 @@ Alles läuft mit `node:test`, ohne Netz und ohne echten Server.
 | `test/harvest.test.js` | Metadaten-Ernte gegen zehn HTML-Fixtures: Wissenschaftsverlag mit `citation_*`, Nachrichtenseite mit JSON-LD im `@graph`, Blog nur mit OpenGraph, nackte Seite ohne Metadaten, Dublin Core, erfundener Wikipedia-Artikel, WordPress ohne SEO-Plugin, HubSpot-Blog mit `@id`-Verweisen, Tageszeitung mit SEO-Titel und Platzhalter-Autor, Magazin mit Entities im JSON-LD und CSS-Modul-Byline. Dazu das Abtrennen von Site-Namen am Titel. Prüft insbesondere die **Prioritätsreihenfolge** — dass `citation_title` gegen ein gleichzeitig vorhandenes `og:title` gewinnt. |
 | `test/people.test.js` | Personen-Parsing: „Nachname, Vorname“, „Vorname Nachname“, Partikel (`van der Meer`), Versalien-Konvention, Titel, Suffixe, Körperschaften, Listen — und dass im Zweifel `{ literal }` herauskommt. |
 | `test/url.test.js` | URL-Normalisierung, Tracking-Parameter, Server-URL, Origin-Muster. |
+| `test/identifiers.test.js` | ISBN, DOI und Werktitel nach den Regeln des Servers; was in der Antwort fehlt. |
 | `test/text.test.js` | Kürzen an Satzgrenzen, DOI-/ISBN-/Jahr-Extraktion, Datumsformate. |
 | `test/errors.test.js` | Fehlercode → Text, Wiederholbarkeit, Auth-Erkennung. |
+| `test/api-client.test.js` | Antworten, die keine sind: Anmeldeseiten mit `200`, fehlende IDs, ein Körper, der stockt. |
+| `test/duplicate-check.test.js` | Dublettenprüfung: Blättern über 200 Einträge hinaus, ältere Server, Teilausfälle. |
+| `test/popup-form.test.js` | Popup-Formular gegen das echte `popup.html`: jedes Quellenfeld kommt heil zurück. |
+| `test/queue-runner.test.js` | Abarbeiten der Warteschlange, Wecker, Benachrichtigungen. |
 | `test/limits.test.js` | Clientseitige Prüfung gegen die Serverlimits. |
 | `test/queue.test.js` | Backoff-Kurve, Undo-Fenster, Fortschrittserhalt, kein stilles Verwerfen. |
 | `test/intent.test.js` | Erntedaten → Auftrag, Readability-Extraktion, Lookup-Übernahme, Wortlauttreue des Zitats. |
 | `test/integration.test.js` | Vollständiger Ablauf gegen einen Mock-Server (`test/helpers/mock-server.js`), der den API-Vertrag nachbaut — inklusive 401-, 403-, 409- und 503-Pfaden, Fähigkeits-Erkennung und Wiederholung ohne Duplikate. |
 | `test/i18n.test.js` | Beide Sprachdateien deckungsgleich und vollständig; keine hartcodierten Strings, keine Inline-Styles, keine externen Ressourcen im HTML. |
+
+Wo der Server-Vertrag nicht eindeutig war und welche Lesart gilt (je mit Test
+festgenagelt): [docs/vertrag-annahmen.md](docs/vertrag-annahmen.md).
 
 ---
 
@@ -318,15 +339,21 @@ src/
     capture-runner.js              Erfassungsablauf (beide Pfade)
     capabilities.js                Erkennung der noch nicht deployten Endpunkte
     queue.js                       Retry-Warteschlange
+    queue-runner.js                arbeitet sie ab, stellt den Wecker
+    duplicate-check.js             „Habe ich das schon?“
+    page-access.js                 Ernte, PDF und Screenshot aus der offenen Seite
+    notifications.js               System-Benachrichtigungen
+    handlers.js                    Nachrichten aus Popup und Optionen
     state.js                       chrome.storage.local
   content/
     harvest.js                     injizierter Einstiegspunkt
     extract-meta.js                Metadaten-Ernte (rein, DOM-basiert)
     article-text.js                Haupttext via Readability
-  popup/                           popup.html / .css / .js
+  popup/                           popup.html / .css / .js, form.js (Formular ↔ Auftrag)
   options/                         options.html / .css / .js
   shared/
     config.js  intent.js  limits.js  errors.js  backoff.js
+    payloads.js  source-schema.js  identifiers.js
     people.js  text.js  url.js  i18n.js  messages.js  ui.css
 ```
 
@@ -434,15 +461,20 @@ Literaturverzeichnis auf, ein vertauschter Vor- und Nachname nicht.
 ### URL-Normalisierung
 
 Schema und Host klein, Standardports weg, bekannte Tracking-Parameter (`utm_*`,
-`fbclid`, `gclid`, …) entfernt, restliche Parameter sortiert, Fragment verworfen
-(außer `#!`-Routen), Zugangsdaten entfernt. Inhaltstragende Parameter wie `?id=42`
-bleiben stehen.
+`fbclid`, `gclid`, …) entfernt, Fragment verworfen (außer Routen wie `#/…` und
+`#!…`), Zugangsdaten entfernt. Alle übrigen Parameter bleiben Zeichen für Zeichen
+stehen, auch ihre Reihenfolge: signierte Adressen gingen sonst kaputt.
 
 ### Zwei Wege zum Server
 
 Ist `POST /capture` verfügbar, genügt **ein** Request. Sonst der dokumentierte
 Fallback: `POST /research`, `POST /sources`, `POST /sources/:id/link` und die
 Anhänge einzeln.
+
+Den langen Weg nimmt ein Eintrag auch bei vorhandenem `/capture`, wenn er etwas
+trägt, das der eine Request nicht überträgt: einen eigenen Zitierschlüssel, oder
+weitere Verweise (PDF, Permalink) bei einem Server, der `urls[]` dort noch nicht
+kennt. Dieser würde sie wortlos weglassen.
 
 Beide Endpunkte — `POST /capture` und `GET /sources/by-url` — sind im Mutterprojekt
 inzwischen vorhanden. Die Erkennung bleibt trotzdem: eine selbst gehostete Instanz
@@ -473,6 +505,14 @@ beim Verbindungstest und danach höchstens einmal täglich, jeweils im Rahmen ei
 von dir ausgelösten Aktion. In den Optionen lässt sich der Befund pro Endpunkt
 überschreiben.
 
+Ob `/capture` das Feld `urls[]` kennt, verrät eine zweite Probe: `urls` mit falschem
+Typ und ohne jeden Inhalt. Ein neuer Server beanstandet das Feld (`INVALID_FIELD`),
+ein älterer meldet einen leeren Fund (`EMPTY`). Angelegt wird in keinem Fall etwas.
+
+Eine Antwort mit `2xx`, die kein JSON ist oder die erwartete ID nicht enthält, gilt
+**nie** als gespeichert. Sie stammt meist von der Anmeldeseite eines Proxys; der
+Eintrag bleibt in der Warteschlange und wird erneut versucht.
+
 Stellt sich beim Senden heraus, dass `/capture` doch fehlt, fällt derselbe Auftrag
 sofort auf den langen Weg zurück und der Befund wird korrigiert.
 
@@ -481,7 +521,12 @@ sofort auf den langen Weg zurück und der Befund wird korrigiert.
 Ist `GET /sources/by-url` verfügbar, prüft das Popup vor dem Senden und meldet
 „ist schon in deiner Bibliothek“ bzw. „ist schon in diesem Buch“. Auch beim
 tatsächlichen Senden wird die vorhandene Quelle wiederverwendet und nur die
-Verknüpfung zum Buch nachgezogen, statt eine zweite anzulegen.
+Verknüpfung zum Buch nachgezogen, statt eine zweite anzulegen. Sie behält dabei
+ihren Zitierschlüssel; hast du einen anderen eingetragen, sagt die Quittung das.
+
+Ob du die **Seite** in diesem Buch schon erfasst hast, fragt das Popup über
+`GET /research`, bis zu 1 000 Einträge weit. Reicht das nicht, kann der Server nicht
+blättern oder scheitert die Abfrage, steht da, dass die Prüfung unvollständig ist.
 
 ### Wiederholung ohne Duplikate
 
@@ -490,6 +535,11 @@ sind (`researchItemId`, `sourceId`, verknüpfte Bücher, Anhänge). Scheitert de
 dritte von vier Requests, setzt der nächste Versuch genau dort fort. Ein
 `409 CITEKEY_TAKEN` wird vertragsgemäß behandelt: derselbe Request geht ohne
 `citekey` erneut raus, damit der Server einen vergibt.
+
+`POST /research` trägt die Auftrags-ID als `Idempotency-Key`. Geht nur die Antwort
+verloren, liefert der Server beim nächsten Versuch dasselbe Fundstück statt eines
+zweiten (Vertrag `api 8`; ältere Server ignorieren die Kopfzeile). `POST /capture`
+trägt sie ebenfalls (ab `api 21`).
 
 ### Grenzen, die clientseitig geprüft werden
 
@@ -514,6 +564,11 @@ weist der Server mit `400 INVALID_URL` ab — den ganzen Request, seit Vertrag
 `api 6`. Eine abgeschnittene Adresse zeigt auf eine andere Seite; die Erweiterung
 lehnt sie deshalb vorher sichtbar ab, statt sie zu kürzen.
 
+**ISBN, DOI und Werktitel** prüft die Erweiterung vor dem Senden: Prüfziffer der
+ISBN, Form `10.NNNN/…` beim DOI, und ein Werktitel darf nicht nur eine Webadresse
+sein. `POST /sources` lehnt solche Werte ab, `POST /capture` lässt sie still weg —
+verwirft der Server trotzdem etwas, steht das in der Quittung.
+
 **Ausnahme Wortlauttreue:** ein markiertes **Zitat** über 20 000 Zeichen wird nie
 beschnitten, sondern sichtbar abgelehnt. Geernteter Haupttext dagegen wird an
 einer Satzgrenze gekürzt und das im Popup vermerkt.
@@ -526,54 +581,9 @@ antwortet bei Überschreitung mit einem nackten `413` als HTML-Seite — ohne
 
 ---
 
-## Getroffene Annahmen
+## Sicherheit
 
-Fünf Stellen des Vertrags waren nicht eindeutig oder haben sich geändert. Alle
-sind gegen den Server geprüft; so steht es jetzt:
-
-1. **`source` in `POST /research`** trägt die Herkunfts-URL als String
-   (die normalisierte Fassung). Zusätzliche Links — kanonische URL, PDF — gehen
-   in `urls: [{ url, label }]`. **Bestätigt:** das Feld ist serverseitig Freitext
-   bis 1000 Zeichen und wird mitindexiert; eine URL darin ist vertragsgemäß.
-2. **`book_id` in `POST /sources`** wird **nicht** mitgeschickt; die Verknüpfung
-   erfolgt im eigenen `POST /sources/:id/link`. **Geklärt:** `POST /sources`
-   nimmt ein `book_id` entgegen und verknüpft dann direkt. Der getrennte Weg
-   bleibt trotzdem — er ist der Ablauf, den die Warteschlange schrittweise
-   wiederaufnehmen kann, und er kostet nur auf dem Fallback-Pfad einen Request,
-   den der Normalfall (`POST /capture`) ohnehin nicht geht.
-
-3. **Die Dublettenprüfung sagt nie „nicht vorhanden“, wenn sie es nicht wissen
-   kann.** Sie fragt `GET /research` nach dem Buch und vergleicht die URL gegen
-   `urls[].url` der Antwort. Der Server liefert höchstens 200 Zeilen, und mit
-   einem Suchbegriff schneidet sein FTS5-Vorfilter schon bei 500 Treffern ab —
-   beides *bevor* sortiert und begrenzt wird. Kommt die Antwort randvoll zurück,
-   meldet das Popup „nur die zuletzt geänderten Einträge geprüft“ statt
-   Entwarnung. Ein *gefundener* Treffer ist dagegen immer belastbar.
-
-4. **`POST /capture` nimmt keinen `citekey`.** Der dokumentierte Körper führt das
-   Feld nicht auf — obwohl `409 CITEKEY_TAKEN` als Fehlercode dieses Endpunkts
-   dasteht. **Geklärt:** der Endpunkt nimmt bewusst keinen; der Zitierschlüssel
-   ist Sache der Autorin oder des Autors, und `409 CITEKEY_TAKEN` deckt dort nur
-   den Wettlauf zweier gleichzeitiger Anfragen ab. Ein Auftrag mit eigenem
-   Zitierschlüssel nimmt deshalb dauerhaft nicht den Ein-Request-Pfad, sondern
-   den Fallback, wo `POST /sources` den `citekey` annimmt. Kein erfundenes Feld,
-   kein stiller Verlust — ein Request mehr, und das bleibt so. Ist der Schlüssel
-   dort schon vergeben, sendet die Erweiterung vertragsgemäß ohne ihn erneut und
-   der Server vergibt einen eigenen; **auch das steht dann in der Quittung**,
-   sonst wäre der Verlust an der letzten Stelle doch noch still geworden.
-
-5. **Ein zweites Fundstück zur selben Seite ist gewollt.** `POST /research`
-   antwortet seit Server v4.15.0 auf eine URL, die im Buch schon an einem
-   Fundstück hängt, mit `409 DUPLICATE_URL`. Auf dem Fallback-Pfad sendet die
-   Erweiterung dann **einmal** mit `allow_duplicate: true` nach — zwei Zitate aus
-   derselben Seite sind zwei Funde, genau wie bei `POST /capture`, und das Popup
-   hat vorher schon auf den Bestand hingewiesen. Das Feld geht nur im zweiten
-   Anlauf mit, ein älterer Server bekommt es also nie zu sehen.
-
-Die ersten beiden, die vierte und die fünfte stecken in `src/background/capture-runner.js`,
-die dritte in `src/shared/duplicates.js`; alle sind mit Tests in
-`test/integration.test.js` (und `test/duplicates.test.js`) festgenagelt — eine
-Änderung ist an einer Stelle erledigt.
+Lücken bitte nicht als Issue melden, sondern wie in [SECURITY.md](SECURITY.md) beschrieben.
 
 ---
 
@@ -585,12 +595,8 @@ die dritte in `src/shared/duplicates.js`; alle sind mit Tests in
 | `esbuild` | MIT | nur Build-Werkzeug, nicht ausgeliefert |
 | `jsdom` | MIT | nur Test-Werkzeug, nicht ausgeliefert |
 
-**Abweichung von der Vorgabe:** die Spezifikation nannte „MIT-Lizenz“ für den
-Readability-Port. Mozillas Readability steht unter **Apache-2.0**. Einen
-gleichwertigen MIT-lizenzierten Port gibt es nicht. Apache-2.0 ist ebenso permissiv
-und für den Chrome Web Store unproblematisch; entscheidend ist, dass der Code
-**lokal mitgeliefert** und nichts zur Laufzeit nachgeladen wird — das ist erfüllt.
-Der Lizenzkopf bleibt im Bundle erhalten (`legalComments: 'inline'`).
+Readability wird **lokal mitgeliefert**, zur Laufzeit wird nichts nachgeladen; der
+Lizenzkopf bleibt im Bundle erhalten (`legalComments: 'inline'`).
 
 Eigener Code: MIT, siehe [LICENSE](LICENSE). Die Lizenztexte des mitgelieferten Drittcodes
 schreibt der Build nach `dist/THIRD_PARTY_LICENSES.txt`.
@@ -599,38 +605,6 @@ schreibt der Build nach `dist/THIRD_PARTY_LICENSES.txt`.
 
 ## Veröffentlichen
 
-Alles für den Chrome Web Store liegt in [`store/`](store/):
-
-```bash
-npm run package    # store/schreibwerkstatt-chrome-<version>.zip
-npm run promo      # store/assets/ — die beiden Werbekacheln
-SHOTS_TOKEN=swd_… npm run shots   # store/assets/ — drei Screenshots in 1280×800
-```
-
-Die Anleitung mit allen paste-fertigen Formulartexten steht in
-[store/PUBLISHING.md](store/PUBLISHING.md). Zwei Punkte betreffen ausgerechnet
-diese Erweiterung und sollten vor dem Einreichen gelesen sein:
-
-1. **Ohne Server und Token tut die Erweiterung nichts.** Ein Prüfer, der das
-   nicht überbrücken kann, hat keinen Grund anzunehmen, dass sie funktioniert.
-   Vorgesehener Weg: eine **Demo-Instanz** der Schreibwerkstatt mit geseedeten
-   Büchern und Token, deren Werte in die Testanleitung wandern. Wichtig beim
-   Seed: keine echten E-Mail-Adressen, denn `GET /content/books` gibt zu jedem
-   Buch die `owner_email` heraus. Steht die Instanz noch nicht, überbrückt
-   `npm run review-server` ([tools/review-server.mjs](tools/review-server.mjs))
-   das ohne Mutterprojekt — derselbe API-Vertrag, gegen den
-   `test/integration.test.js` prüft. Alle Varianten samt Formulartexten:
-   [store/test-instructions.md](store/test-instructions.md).
-2. **`https://*/*` unter `optional_host_permissions` verlängert die Prüfung.**
-   Unvermeidbar bei einer selbst gehosteten App, aber die Begründung muss
-   vollständig ins Formular — sie steht ausformuliert in
-   [store/listing-de.md](store/listing-de.md).
-
-Die Datenschutzerklärung liegt fertig in
-[store/privacy-policy.de.md](store/privacy-policy.de.md) und
-[store/privacy-policy.en.md](store/privacy-policy.en.md); sie muss unter einer
-öffentlichen URL erreichbar sein, sonst nimmt der Store die Einreichung nicht an.
-
-Wenn du die Erweiterung nur auf einem Rechner benutzt, brauchst du den Store
-nicht: „Entpackte Erweiterung laden" funktioniert dauerhaft. Der Store bringt
-automatische Updates und die Installation per Klick auf weiteren Geräten.
+Die Erweiterung steht im [Chrome Web Store](https://chromewebstore.google.com/detail/kbekgjommnbkibdpdpdiaokcpnpiopdo). Paket bauen, Store-Texte,
+Datenschutzerklärung, Screenshots und die Testanleitung für die Prüfung:
+[store/PUBLISHING.md](store/PUBLISHING.md).

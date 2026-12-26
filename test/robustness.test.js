@@ -15,7 +15,7 @@ import { runCaptureJob } from '../src/background/capture-runner.js';
 import { createHandlers } from '../src/background/handlers.js';
 import { createQueue } from '../src/background/queue.js';
 import { createStore } from '../src/background/state.js';
-import { JOB_STATE, STORAGE_KEYS } from '../src/shared/config.js';
+import { JOB_STATE, STORAGE_KEYS, TOKEN_STATE } from '../src/shared/config.js';
 import { ApiError, isRetryable } from '../src/shared/errors.js';
 import { MSG } from '../src/shared/messages.js';
 import { showUiError } from '../src/shared/notice.js';
@@ -262,10 +262,20 @@ async function credentialsFixture() {
     [STORAGE_KEYS.TOKEN]: 'swd_alt',
     [STORAGE_KEYS.DEFAULT_BOOK_ID]: 4,
   });
+  const { queue, advance } = makeQueue();
+  let wakes = 0;
   const handlers = createHandlers(
-    /** @type {any} */ ({ store, refreshBadge: noop }),
+    /** @type {any} */ ({
+      store,
+      queue,
+      refreshBadge: noop,
+      processQueue: noop,
+      scheduleNextWake: async () => {
+        wakes += 1;
+      },
+    }),
   );
-  return { store, handlers };
+  return { store, handlers, queue, advance, wakes: () => wakes };
 }
 
 describe('SAVE_CREDENTIALS beim Serverwechsel', () => {
@@ -295,12 +305,89 @@ describe('SAVE_CREDENTIALS beim Serverwechsel', () => {
     assert.equal(state[STORAGE_KEYS.DEFAULT_BOOK_ID], 4);
   });
 
+  it('setzt das Standardbuch auch bei einem anderen Pfad desselben Hosts zurueck', async () => {
+    const { store, handlers } = await credentialsFixture();
+    await handlers[MSG.SAVE_CREDENTIALS]({ serverUrl: 'https://alt.schreibwerkstatt.example.com/zwei', token: '' });
+    assert.equal((await store.readState())[STORAGE_KEYS.DEFAULT_BOOK_ID], null);
+  });
+
+  it('gibt nur frei, was an den Zugangsdaten scheiterte — und nur fuer diesen Server', async () => {
+    const { handlers, queue, advance, wakes } = await credentialsFixture();
+    const here = 'https://alt.schreibwerkstatt.example.com';
+    const add = async (code, serverUrl = here) => {
+      advance(1); // sonst gleiche Auftrags-ID: die Attrappe wuerfelt immer 0
+      const job = await queue.add(intent({ title: code }), { holdMs: 0, serverUrl });
+      await queue.fail(job.id, new ApiError({ status: code === 'NOT_LOGGED_IN' ? 401 : 400, code }), job.progress);
+      return job.id;
+    };
+    const auth = await add('NOT_LOGGED_IN');
+    const invalid = await add('INVALID_ISBN');
+    const foreign = await add('NOT_LOGGED_IN', 'https://fremd.schreibwerkstatt.example.com');
+
+    await handlers[MSG.SAVE_CREDENTIALS]({ serverUrl: here, token: 'swd_neu' });
+
+    const states = Object.fromEntries((await queue.list()).map((job) => [job.id, job.state]));
+    assert.equal(states[auth], JOB_STATE.PENDING);
+    assert.equal(states[invalid], JOB_STATE.FAILED);
+    assert.equal(states[foreign], JOB_STATE.FAILED);
+    assert.equal(wakes(), 1);
+  });
+
+  it('„Jetzt alle wiederholen" nimmt auch endgueltig gescheiterte mit', async () => {
+    const { handlers, queue } = await credentialsFixture();
+    const job = await queue.add(intent(), { holdMs: 0 });
+    await queue.fail(job.id, new ApiError({ status: 400, code: 'EMPTY' }), job.progress);
+    assert.equal((await queue.list())[0].state, JOB_STATE.FAILED);
+    await handlers[MSG.FLUSH_QUEUE]({});
+    assert.equal((await queue.list())[0].state, JOB_STATE.PENDING);
+    assert.equal((await queue.list())[0].attempts, 0);
+  });
+
+  it('CLEAR_TOKEN loescht das Token, nicht die wartenden Auftraege', async () => {
+    const { store, handlers, queue } = await credentialsFixture();
+    await queue.add(intent(), { holdMs: 0 });
+    await handlers[MSG.CLEAR_TOKEN]({});
+    assert.equal((await store.getConfig()).token, '');
+    assert.equal((await queue.list()).length, 1);
+  });
+
   it('ein Auftrag fuer den alten Server wird nicht wiederholt, sondern gemeldet', () => {
     assert.equal(isRetryable(new ApiError({ code: 'CLIENT_SERVER_CHANGED' })), false);
   });
 });
 
 // ------------------------------------------------- Faehigkeits-Befunde
+
+describe('Token-Zustand', () => {
+  it('ein gelungener Lesezugriff loescht die Warnung „darf nicht erfassen" nicht', async () => {
+    const store = createStore({ storage: memoryStorage() });
+    await store.setTokenState(TOKEN_STATE.SCOPE_MISSING);
+    await store.confirmTokenAccepted();
+    assert.equal(await store.getTokenState(), TOKEN_STATE.SCOPE_MISSING);
+
+    await store.setTokenState(TOKEN_STATE.INVALID);
+    await store.confirmTokenAccepted();
+    assert.equal(await store.getTokenState(), TOKEN_STATE.VALID);
+  });
+
+  it('der Verbindungstest meldet einen fehlenden Schreib-Scope, obwohl die Buecher kommen', async () => {
+    const store = createStore({ storage: memoryStorage() });
+    const handlers = createHandlers(
+      /** @type {any} */ ({
+        store,
+        api: {},
+        fetchBooks: async () => [{ id: 1, role: 'viewer' }, { id: 2, role: 'editor' }],
+        probeCapabilities: async (_api, { bookId }) => {
+          assert.equal(bookId, 2, 'geprobt wird gegen ein beschreibbares Buch');
+          await store.setTokenState(TOKEN_STATE.SCOPE_MISSING);
+          return { capture: null, captureUrls: null, byUrl: true, researchList: true };
+        },
+      }),
+    );
+    const result = await handlers[MSG.TEST_CONNECTION]({});
+    assert.equal(result.tokenState, TOKEN_STATE.SCOPE_MISSING);
+  });
+});
 
 describe('saveDetectedCapabilities', () => {
   it('verliert bei gleichzeitigen Befunden keinen', async () => {

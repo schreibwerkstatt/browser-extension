@@ -6,7 +6,8 @@
  * selben Ergebnis kommen, also liegt die Logik hier und nicht doppelt.
  */
 
-import { CAPTURE_MODES, LIMITS, RESEARCH_KINDS } from './limits.js';
+import { CAPTURE_MODES, CSL_TYPES, LIMITS, RESEARCH_KINDS } from './limits.js';
+import { SOURCE_FIELDS } from './source-schema.js';
 import { clampLine, isoDate, truncateAtSentence } from './text.js';
 import { normalizeUrl, sameServerResource } from './url.js';
 
@@ -121,16 +122,15 @@ export function mergeLookup(draft, lookup) {
     changed.push(field);
   };
 
-  apply('csl_type', source.csl_type);
-  apply('title', clampLine(source.title || '', LIMITS.TITLE_MAX));
-  apply('authors', Array.isArray(source.authors) ? source.authors : undefined);
-  apply('editors', Array.isArray(source.editors) ? source.editors : undefined);
-  apply('container_title', source.container_title);
-  apply('publisher', source.publisher);
-  apply('place', source.place);
-  apply('year', source.year);
-  apply('doi', source.doi);
-  apply('isbn', source.isbn);
+  for (const { name, type, lookup: allowed } of SOURCE_FIELDS) {
+    if (!allowed) continue;
+    let value = source[name];
+    if (type === 'people' && !Array.isArray(value)) value = undefined;
+    if (name === 'title') value = clampLine(value || '', LIMITS.TITLE_MAX);
+    // Ein Typ, den das Formular nicht anbietet, liesse die Auswahl leer.
+    if (name === 'csl_type' && !CSL_TYPES.includes(value)) value = undefined;
+    apply(name, value);
+  }
 
   return { draft: next, changed };
 }

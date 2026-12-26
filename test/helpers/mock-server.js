@@ -28,6 +28,10 @@
  * `params.max`), falsche Feldtypen ebenso (`INVALID_FIELD`). `POST /research`
  * antwortet auf eine schon erfasste URL mit `409 DUPLICATE_URL`, uebersteuerbar
  * mit `allow_duplicate: true`.
+ *
+ * Seit Server v7.3.0 (Vertrag api 18) prueft `POST /sources` Kennungen streng
+ * (`INVALID_ISBN`, `INVALID_DOI`, `INVALID_URL`, `CONTAINER_TITLE_URL`), waehrend
+ * `POST /capture` sie still weglaesst. `POST /research` liest `Idempotency-Key`.
  */
 
 import { createServer } from 'node:http';
@@ -39,6 +43,10 @@ import { serverNormalizeUrl } from '../../src/shared/url.js';
  * @property {boolean} [hasCapture] `POST /capture` ausgerollt?
  * @property {boolean} [hasByUrl] `GET /sources/by-url` ausgerollt?
  * @property {boolean} [hasResearchList] `GET /research` ausgerollt?
+ * @property {boolean} [hasIdempotency] liest `POST /research` den `Idempotency-Key`? (ab api 8)
+ * @property {boolean} [hasOffset] blaettert `GET /research` mit `offset`? (ab api 8)
+ * @property {boolean} [hasCaptureUrls] kennt `POST /capture` `urls[]` und den
+ *   `Idempotency-Key`? (ab api 21, im Mutterprojekt noch nicht ausgeliefert)
  * @property {string} [token] gueltiges Token
  * @property {boolean} [tokenHasCaptureScope]
  * @property {boolean} [tokenHasReadScope] traegt das Token `content:read`?
@@ -58,6 +66,9 @@ export async function startMockServer(options = {}) {
     hasCapture: false,
     hasByUrl: false,
     hasResearchList: false,
+    hasIdempotency: true,
+    hasOffset: true,
+    hasCaptureUrls: false,
     token: 'swd_gueltig',
     tokenHasCaptureScope: true,
     tokenHasReadScope: true,
@@ -84,6 +95,10 @@ export async function startMockServer(options = {}) {
     /** kind+Titel+Text+URL -> researchItemId; das Doppelklick-Fenster. */
     researchFingerprints: new Map(),
     attachments: [],
+    /** Route + Idempotency-Key -> Antwort. */
+    idempotent: new Map(),
+    /** Route, deren naechste Antwort verloren geht (Verbindung reisst ab). */
+    loseResponseOf: '',
     nextId: 1,
     /** Anzahl der Ausfaelle, die der Server noch simuliert. */
     failuresLeft: 0,
@@ -109,6 +124,7 @@ export async function startMockServer(options = {}) {
    * @param {any} payload
    */
   function send(res, status, payload) {
+    if (res.lost) return res.destroy();
     const text = JSON.stringify(payload);
     res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
     res.end(text);
@@ -155,6 +171,10 @@ export async function startMockServer(options = {}) {
       rawLength: rawBody.length,
     });
     config.onRequest?.(log[log.length - 1]);
+    if (state.loseResponseOf === route) {
+      state.loseResponseOf = '';
+      res.lost = true;
+    }
 
     // -------------------------------------------------------- Body-Parser
     // Kommt VOR allem anderen, so wie im Server: der Parser laeuft, bevor
@@ -223,6 +243,10 @@ export async function startMockServer(options = {}) {
       if (!payload.title && !payload.body && !hasUrl) {
         return send(res, 400, { error_code: 'EMPTY' });
       }
+      // VOR der Dublettenpruefung: die Wiederholung bekommt ihr eigenes
+      // Fundstueck zurueck, kein 409 auf sich selbst (lib/idempotency.js).
+      const key = config.hasIdempotency ? idempotencyKey(req, route) : '';
+      if (key && state.idempotent.has(key)) return send(res, 200, state.idempotent.get(key));
       if (hasUrl && payload.allow_duplicate !== true) {
         const existing = findResearchByUrl(Number(payload.book_id), urls.map((entry) => entry.url));
         if (existing) {
@@ -237,6 +261,7 @@ export async function startMockServer(options = {}) {
       const stored = clampLikeServer(rest);
       const id = state.nextId++;
       state.researchItems.set(id, stored);
+      if (key) state.idempotent.set(key, { id, ...stored });
       return send(res, 201, { id, ...stored });
     }
 
@@ -257,8 +282,9 @@ export async function startMockServer(options = {}) {
         (p) => p && (p.family || p.given || p.literal),
       );
       if (!payload.title && !anyPerson) return send(res, 400, { error_code: 'SOURCE_IDENTITY_REQ' });
-      if (payload.url && !/^https?:\/\//.test(payload.url)) {
-        return send(res, 400, { error_code: 'INVALID_URL' });
+      const [badId] = badIdentifiers(payload);
+      if (badId) {
+        return send(res, 400, { error_code: IDENTIFIER_CODES[badId], params: { field: badId } });
       }
       if (payload.csl_type && !CSL_TYPES.has(payload.csl_type)) {
         return send(res, 400, {
@@ -342,20 +368,29 @@ export async function startMockServer(options = {}) {
       if (!config.hasCapture) return sendNotARoute(res);
       const payload = parseJson(rawBody, req.headers['content-type']) || {};
       if (!payload.book_id) return send(res, 400, { error_code: 'BOOKID_REQ' });
+      const acl = bookAcl(payload.book_id, 'editor');
+      if (acl) return send(res, 403, acl);
       if (!CAPTURE_MODES.has(payload.mode)) {
         return send(res, 400, {
           error_code: 'INVALID_VALUE',
           params: { field: 'mode', allowed: [...CAPTURE_MODES].join(',') },
         });
       }
-      // Abgewiesen, nie gekuerzt — auch eine zu lange URL.
-      if (!payload.url || !/^https?:\/\//i.test(payload.url) || payload.url.length > URL_MAX) {
+      // Abgewiesen, nie gekuerzt — auch eine zu lange URL. FEHLEN darf sie: ob
+      // etwas zu speichern ist, entscheidet weiter unten `EMPTY`.
+      if (payload.url && (!/^https?:\/\//i.test(payload.url) || payload.url.length > URL_MAX)) {
         return send(res, 400, { error_code: 'INVALID_URL', params: { max: URL_MAX } });
       }
-      const acl = bookAcl(payload.book_id, 'editor');
-      if (acl) return send(res, 403, acl);
+      // Ein Server vor api 21 uebersieht `urls` — ohne Fehler, ohne Speichern.
+      const extraUrls = config.hasCaptureUrls ? payload.urls : undefined;
+      const badUrls = urlsError(extraUrls);
+      if (badUrls) return send(res, 400, badUrls);
       const badField = textFieldsError(payload);
       if (badField) return send(res, 400, badField);
+      const links = mergeUrls([{ url: payload.url, label: payload.title }, ...(extraUrls || [])]);
+      if (!payload.title && !payload.body && !links.length) return send(res, 400, { error_code: 'EMPTY' });
+      const key = config.hasCaptureUrls ? idempotencyKey(req, route) : '';
+      if (key && state.idempotent.has(key)) return send(res, 200, state.idempotent.get(key));
       if (payload.csl_type && !CSL_TYPES.has(payload.csl_type)) {
         return send(res, 400, {
           error_code: 'INVALID_VALUE',
@@ -364,6 +399,8 @@ export async function startMockServer(options = {}) {
       }
 
       const stored = clampLikeServer(payload);
+      // Unbrauchbare Kennungen fallen STILL weg, die Antwort bleibt ein Erfolg.
+      for (const field of badIdentifiers(stored)) stored[field] = null;
 
       /**
        * Die Antwort traegt drei Flags, kein `created`. Die Idempotenz ist
@@ -383,7 +420,7 @@ export async function startMockServer(options = {}) {
           result.research_created = false;
         } else {
           const id = state.nextId++;
-          state.researchItems.set(id, stored);
+          state.researchItems.set(id, { ...stored, urls: links });
           state.researchFingerprints.set(fingerprint, id);
           result.research_item = { id };
           result.research_created = true;
@@ -404,12 +441,13 @@ export async function startMockServer(options = {}) {
           state.sources.set(id, stored);
           state.links.set(id, new Set([payload.book_id]));
           state.sourcesByUrl.set(stored.url, id);
-          result.source = { id };
+          result.source = { ...stored, id };
           result.source_created = true;
           result.source_linked = true;
         }
       }
 
+      if (key) state.idempotent.set(key, result);
       return send(res, result.research_created || result.source_created ? 201 : 200, result);
     }
 
@@ -470,6 +508,41 @@ export async function startMockServer(options = {}) {
 
   const URL_MAX = 2000;
 
+  /** Reihenfolge wie `lib/source-ids.js` — das erste schlechte Feld gewinnt. */
+  const IDENTIFIER_CODES = {
+    isbn: 'INVALID_ISBN',
+    doi: 'INVALID_DOI',
+    url: 'INVALID_URL',
+    container_title: 'CONTAINER_TITLE_URL',
+  };
+
+  /**
+   * Eigenstaendig nachgebaut statt aus dem Client importiert: sonst pruefte der
+   * Client sich selbst.
+   * @param {Record<string, any>} payload
+   * @returns {string[]}
+   */
+  function badIdentifiers(payload) {
+    const bad = {
+      isbn: (value) => {
+        const digits = value.replace(/[\s-]/g, '').toUpperCase();
+        const at = (i) => (digits[i] === 'X' ? 10 : Number(digits[i]));
+        const sum = (weight) => [...digits].reduce((total, _c, i) => total + at(i) * weight(i), 0);
+        if (/^\d{9}[\dX]$/.test(digits)) return sum((i) => 10 - i) % 11 !== 0;
+        if (/^\d{13}$/.test(digits)) return sum((i) => (i % 2 ? 3 : 1)) % 10 !== 0;
+        return true;
+      },
+      doi: (value) =>
+        !/^(?:(?:https?:\/\/)?(?:dx\.|www\.)?doi\.org\/)?(?:doi:\s*)?10\.\d{4,9}\/\S+$/i.test(value),
+      url: (value) => value.length > URL_MAX || !/^https?:\/\/\S+$/i.test(value),
+      container_title: (value) => /^https?:\/\/\S*$/i.test(value),
+    };
+    return Object.keys(bad).filter((field) => {
+      const value = String(payload[field] ?? '').trim();
+      return value && bad[field](value);
+    });
+  }
+
   /**
    * `INVALID_FIELD`: `title`/`body`/`source` muss fehlen, `null` oder String sein.
    * @param {Record<string, any>} payload
@@ -500,6 +573,30 @@ export async function startMockServer(options = {}) {
       }
     }
     return null;
+  }
+
+  /**
+   * `lib/idempotency.js`: je Route; ein Schluessel in falscher Form gilt nicht.
+   * @param {import('node:http').IncomingMessage} req
+   * @param {string} route
+   */
+  function idempotencyKey(req, route) {
+    const header = String(req.headers['idempotency-key'] || '');
+    return /^[A-Za-z0-9_-]{8,100}$/.test(header) ? `${route} ${header}` : '';
+  }
+
+  /**
+   * `url` zuerst, normalisierte Dubletten verschmolzen, der Rest ueber 20 faellt weg.
+   * @param {Array<{url?: string, label?: string}>} entries
+   */
+  function mergeUrls(entries) {
+    const byKey = new Map();
+    for (const entry of entries) {
+      if (!entry || !entry.url) continue;
+      const key = serverNormalizeUrl(entry.url) || entry.url;
+      if (!byKey.has(key)) byKey.set(key, { url: entry.url, label: String(entry.label || '').slice(0, 300) });
+    }
+    return [...byKey.values()].slice(0, 20);
   }
 
   /**
@@ -650,10 +747,13 @@ export async function startMockServer(options = {}) {
     const limit =
       Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 200) : 50;
 
+    const rawOffset = Number(params.get('offset'));
+    const offset = config.hasOffset && Number.isInteger(rawOffset) && rawOffset > 0 ? rawOffset : 0;
+
     return send(
       res,
       200,
-      rows.slice(0, limit).map((row) => {
+      rows.slice(offset, offset + limit).map((row) => {
         const body = String(row.body || '');
         return {
           id: row.id,

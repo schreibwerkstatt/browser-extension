@@ -84,12 +84,11 @@ export function createAttachmentStore({ backend = null } = {}) {
      * Raeumt Anhaenge ab, deren Auftrag es nicht mehr gibt — etwa wenn der
      * Worker zwischen Abschluss und Loeschen beendet wurde.
      *
-     * Die lebenden Auftraege werden erst NACH den gespeicherten Schluesseln
-     * gelesen. Ein Auftrag wird vor seinem Anhang in die Warteschlange
-     * geschrieben; jeder Schluessel, den wir sehen, hat seinen Auftrag also
-     * spaetestens dann schon. Andersherum koennte ein Aufraeumen beim
-     * Kaltstart den Anhang eines Auftrags loeschen, der den Worker gerade
-     * erst geweckt hat.
+     * Ein Anhang wird VOR seinem Auftrag gespeichert (`beforeSave` in
+     * `queue.js`), damit kein Wecker den Auftrag ohne ihn sendet. Es gibt also
+     * einen Moment, in dem ein Anhang rechtmaessig keinen Auftrag hat. Diese
+     * Eintraege hat dieser Worker selbst angelegt und noch im
+     * Arbeitsspeicher — daran sind sie zu erkennen und bleiben liegen.
      *
      * @param {() => Promise<Iterable<string>>} liveJobIds
      * @returns {Promise<number>} Anzahl entfernter Eintraege
@@ -102,8 +101,7 @@ export function createAttachmentStore({ backend = null } = {}) {
         if (!keys.length) return 0;
         const live = new Set(await liveJobIds());
         for (const key of keys) {
-          if (live.has(key)) continue;
-          memory.delete(key);
+          if (live.has(key) || memory.has(key)) continue;
           await backend.delete(key);
           removed += 1;
         }

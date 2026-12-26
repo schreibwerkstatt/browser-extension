@@ -16,7 +16,6 @@ export const STORAGE_KEYS = Object.freeze({
   CAPABILITIES: 'capabilities',
   QUEUE: 'queue',
   SETTINGS: 'settings',
-  LAST_ERROR: 'lastError',
 });
 
 /** @typedef {'unknown'|'valid'|'invalid'|'scope_missing'} TokenState */
@@ -38,19 +37,48 @@ export const CAPABILITY_MODE = Object.freeze({
   OFF: 'off',
 });
 
-export const DEFAULT_CAPABILITIES = Object.freeze({
+/**
+ * Alles, was nicht jeder Server kann — EINE Liste fuer Speicher, Probe,
+ * Service Worker und Optionen. `extra` sind Zusatzbefunde neben `detected`.
+ *
+ * @type {Readonly<Record<string, {extra: Record<string, any>}>>}
+ */
+const CAPABILITIES = Object.freeze({
   /** `POST /capture` — transaktionaler Ein-Request-Pfad. */
-  capture: { mode: CAPABILITY_MODE.AUTO, detected: null },
-  /** `GET /sources/by-url` — Doppelklick-Schutz. */
-  byUrl: { mode: CAPABILITY_MODE.AUTO, detected: null },
+  capture: { extra: {} },
+  /** `urls[]` an `POST /capture` (Vertrag api 21): PDF, Permalink. */
+  captureUrls: { extra: {} },
+  /** `GET /sources/by-url` — bekannte Quelle wiederverwenden. */
+  byUrl: { extra: {} },
   /**
    * `GET /research` — Lesepfad fuer die Dublettenpruefung.
    * `scopeMissing` haelt fest, dass der Endpunkt zwar da ist, dem Token aber
    * `content:read` fehlt. Das ist ein Konfigurationsbefund, kein Ausfall.
    */
-  researchList: { mode: CAPABILITY_MODE.AUTO, detected: null, scopeMissing: false },
-  probedAt: 0,
+  researchList: { extra: { scopeMissing: false } },
 });
+
+/** @typedef {'capture'|'captureUrls'|'byUrl'|'researchList'} CapabilityName */
+
+export const CAPABILITY_NAMES = /** @type {readonly CapabilityName[]} */ (Object.freeze(Object.keys(CAPABILITIES)));
+
+/**
+ * Baut den Faehigkeits-Zustand aus einer Funktion je Name.
+ * @param {(name: CapabilityName, empty: Record<string, any>) => Record<string, any>} entry
+ * @returns {Record<CapabilityName, any>}
+ */
+export function mapCapabilities(entry) {
+  return /** @type {any} */ (
+    Object.fromEntries(
+      CAPABILITY_NAMES.map((name) => [
+        name,
+        entry(name, { mode: CAPABILITY_MODE.AUTO, detected: null, ...CAPABILITIES[name].extra }),
+      ]),
+    )
+  );
+}
+
+export const DEFAULT_CAPABILITIES = Object.freeze({ ...mapCapabilities((_name, empty) => empty), probedAt: 0 });
 
 /** Wie lange ein Faehigkeits-Befund gilt, bevor erneut geprueft wird. */
 export const CAPABILITY_TTL_MS = 24 * 60 * 60 * 1000;
@@ -172,6 +200,10 @@ export const JOB_STATE = Object.freeze({
  * Quelle wurde dann ohne ihn angelegt (`409 CITEKEY_TAKEN`, Wiederholung ohne
  * das Feld) — festgehalten, damit die Quittung es sagen kann.
  * @property {string} [citekeyDropped]
+ * @property {string} [citekeyNotApplied] vergebener Schluessel, den eine schon
+ *   vorhandene Quelle nicht uebernommen hat
+ * @property {string[]} [identifiersDropped] Kennungen (`isbn`, `doi`,
+ *   `container_title`), die `POST /capture` angenommen, aber nicht gespeichert hat
  * @property {boolean} [quoteApproximate] siehe `CaptureIntent.quoteApproximate`
  * @property {'capture'|'split'|null} via
  */
@@ -191,18 +223,7 @@ export function withDefaults(stored = {}) {
     [STORAGE_KEYS.CAPABILITIES]: {
       ...DEFAULT_CAPABILITIES,
       ...(stored[STORAGE_KEYS.CAPABILITIES] || {}),
-      capture: {
-        ...DEFAULT_CAPABILITIES.capture,
-        ...((stored[STORAGE_KEYS.CAPABILITIES] || {}).capture || {}),
-      },
-      byUrl: {
-        ...DEFAULT_CAPABILITIES.byUrl,
-        ...((stored[STORAGE_KEYS.CAPABILITIES] || {}).byUrl || {}),
-      },
-      researchList: {
-        ...DEFAULT_CAPABILITIES.researchList,
-        ...((stored[STORAGE_KEYS.CAPABILITIES] || {}).researchList || {}),
-      },
+      ...mapCapabilities((name, empty) => ({ ...empty, ...((stored[STORAGE_KEYS.CAPABILITIES] || {})[name] || {}) })),
     },
     [STORAGE_KEYS.QUEUE]: Array.isArray(stored[STORAGE_KEYS.QUEUE]) ? stored[STORAGE_KEYS.QUEUE] : [],
     [STORAGE_KEYS.SETTINGS]: { ...DEFAULT_SETTINGS, ...(stored[STORAGE_KEYS.SETTINGS] || {}) },

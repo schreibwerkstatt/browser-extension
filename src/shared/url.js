@@ -65,6 +65,14 @@ function isTrackingParam(name) {
 }
 
 /**
+ * Name eines rohen Query-Stuecks (`utm%5Fsource=x` -> `utm_source`).
+ * @param {string} part
+ */
+function paramName(part) {
+  return [...new URLSearchParams(part).keys()][0] || '';
+}
+
+/**
  * @param {unknown} raw
  * @returns {URL|null}
  */
@@ -93,8 +101,8 @@ export function isHttpUrl(raw) {
  *
  * - Schema und Host klein
  * - Standardport weg
- * - Tracking-Parameter weg, restliche Parameter alphabetisch sortiert
- * - leerer Query/Fragment weg; `#!`-Routen bleiben erhalten
+ * - Tracking-Parameter weg; Reihenfolge und Schreibweise der uebrigen bleiben
+ * - leerer Query/Fragment weg; `#!`- und `#/`-Routen bleiben erhalten
  * - Trailing Slash nur bei leerem Pfad entfernt (`/a/` != `/a`, das
  *   entscheidet der Server, aber `https://x.de/` == `https://x.de`)
  *
@@ -111,15 +119,15 @@ export function normalizeUrl(raw) {
   // Punycode-Hosts vereinheitlichen; URL macht das bereits, IDN bleibt IDN.
   if (url.port && DEFAULT_PORTS[url.protocol] === url.port) url.port = '';
 
-  // Query saeubern und sortieren.
-  const params = [...url.searchParams.entries()].filter(([name]) => !isTrackingParam(name));
-  params.sort(([a, av], [b, bv]) => (a === b ? (av < bv ? -1 : av > bv ? 1 : 0) : a < b ? -1 : 1));
-  url.search = '';
-  for (const [name, value] of params) url.searchParams.append(name, value);
-  if (![...url.searchParams].length) url.search = '';
+  // Nur Tracking faellt weg; der Rest bleibt Zeichen fuer Zeichen stehen. Ueber
+  // `searchParams` neu geschrieben, wuerde aus `?12345` ein `?12345=` und aus
+  // `%20` ein `+` — bei manchen Seiten eine andere Adresse.
+  const parts = url.search.slice(1).split('&');
+  const kept = parts.filter((part) => part && !isTrackingParam(paramName(part)));
+  if (kept.length !== parts.length) url.search = kept.join('&');
 
-  // Fragment: nur `#!`-Routen ueberleben, sie adressieren echte Inhalte.
-  if (url.hash && !url.hash.startsWith('#!')) url.hash = '';
+  // Fragment: nur `#!`- und `#/`-Routen ueberleben, sie adressieren echte Inhalte.
+  if (url.hash && !/^#!?\//.test(url.hash) && !url.hash.startsWith('#!')) url.hash = '';
 
   // Auth-Angaben gehoeren nie in eine gespeicherte Quelle.
   url.username = '';

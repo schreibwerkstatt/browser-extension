@@ -73,6 +73,7 @@ const server = await startMockServer({
   hasCapture: true,
   hasByUrl: true,
   hasResearchList: true,
+  hasCaptureUrls: true,
   // Ein vorhandener Eintrag, damit die Dublettenpruefung im Popup etwas
   // zu melden hat, sobald dieselbe Seite ein zweites Mal erfasst wird.
   researchIndex: [
